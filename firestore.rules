@@ -1,0 +1,114 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper functions
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isChatParticipant(chatData) {
+      return isAuthenticated() && (request.auth.uid in chatData.participants);
+    }
+
+    // --- Users Collection & Friend Subcollection ---
+    match /users/{userId} {
+      allow read: if isAuthenticated();
+      allow create, update, delete: if isOwner(userId);
+
+      // Friends subcollection
+      match /friends/{friendUid} {
+        allow read: if isAuthenticated() && (request.auth.uid == userId || request.auth.uid == friendUid);
+        allow write: if isAuthenticated() && (request.auth.uid == userId || request.auth.uid == friendUid);
+      }
+    }
+
+    // --- Friend Codes Collection (Atomic Uniqueness on Spark Plan) ---
+    match /friend_codes/{code} {
+      allow read: if isAuthenticated();
+      // Allow creation only if the code does not already exist
+      allow create: if isAuthenticated() && 
+        request.resource.data.uid == request.auth.uid &&
+        !exists(/databases/$(database)/documents/friend_codes/$(code));
+      allow update, delete: if false; // Codes are immutable once claimed
+    }
+
+    // --- Friend Requests Collection ---
+    match /friend_requests/{requestId} {
+      allow read: if isAuthenticated() && 
+        (resource.data.senderId == request.auth.uid || resource.data.receiverId == request.auth.uid);
+
+      allow create: if isAuthenticated() && 
+        request.resource.data.senderId == request.auth.uid && 
+        request.resource.data.status == 'PENDING';
+
+      allow update: if isAuthenticated() && 
+        (resource.data.receiverId == request.auth.uid || resource.data.senderId == request.auth.uid);
+
+      allow delete: if isAuthenticated() && 
+        (resource.data.senderId == request.auth.uid || resource.data.receiverId == request.auth.uid);
+    }
+
+    // --- Chats Collection & Subcollections ---
+    match /chats/{chatId} {
+      allow read: if isChatParticipant(resource.data);
+      allow create: if isAuthenticated() && (request.auth.uid in request.resource.data.participants);
+      allow update: if isChatParticipant(resource.data);
+      allow delete: if isChatParticipant(resource.data);
+
+      // Nested Messages subcollection
+      match /messages/{messageId} {
+        allow read: if isAuthenticated() && 
+          (request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants);
+
+        allow create: if isAuthenticated() &&
+          (request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants) &&
+          request.resource.data.senderId == request.auth.uid;
+
+        allow update: if isAuthenticated() &&
+          (request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants);
+
+        // Delete allowed for chat participants (supports user delete & client-side best-effort disappearing cleanup)
+        allow delete: if isAuthenticated() &&
+          (request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants);
+      }
+    }
+
+    // --- WebRTC Active Calls Signaling Collection ---
+    match /calls/{callId} {
+      allow read: if isAuthenticated() && 
+        (request.auth.uid == resource.data.callerUid || request.auth.uid == resource.data.receiverUid);
+
+      allow create: if isAuthenticated() && request.auth.uid == request.resource.data.callerUid;
+
+      allow update: if isAuthenticated() && 
+        (request.auth.uid == resource.data.callerUid || request.auth.uid == resource.data.receiverUid);
+
+      allow delete: if isAuthenticated() && 
+        (request.auth.uid == resource.data.callerUid || request.auth.uid == resource.data.receiverUid);
+
+      // Candidate signaling subcollections
+      match /callerCandidates/{candidateId} {
+        allow read, write: if isAuthenticated();
+      }
+
+      match /receiverCandidates/{candidateId} {
+        allow read, write: if isAuthenticated();
+      }
+    }
+
+    // --- Status Stories Collection ---
+    match /statuses/{statusId} {
+      allow create, update, delete: if isAuthenticated() && request.resource.data.userUid == request.auth.uid;
+
+      allow read: if isAuthenticated() && (
+        resource.data.userUid == request.auth.uid ||
+        resource.data.privacy == 'ALL_CONTACTS'
+      );
+    }
+  }
+}

@@ -1,3 +1,16 @@
 <resources>
     <string name="app_name">PingRoom</string>
+    <string name="title_rooms">Rooms</string>
+    <string name="title_pings">Direct Pings</string>
+    <string name="title_radar">Radar</string>
+    <string name="title_profile">Profile</string>
+    
+    <!-- Action strings -->
+    <string name="create_room">Create Room</string>
+    <string name="ping_all">PING ROOM ⚡</string>
+    <string name="send">Send</string>
+    <string name="join_voice">Join Voice</string>
+    <string name="leave_voice">Leave Voice</string>
+    <string name="type_a_message">Type a message...</string>
+    <string name="search_rooms">Search rooms or topics...</string>
 </resources>
