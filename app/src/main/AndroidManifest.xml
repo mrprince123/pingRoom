@@ -69,6 +69,12 @@
             android:exported="false"
             android:foregroundServiceType="camera|microphone" />
 
+        <!-- Background Persistent Call & Message Listener Service -->
+        <service
+            android:name=".call.service.PingCallListenerService"
+            android:enabled="true"
+            android:exported="false" />
+
         <!-- Firebase Cloud Messaging Notification Service -->
         <service
             android:name=".notification.PingFirebaseMessagingService"

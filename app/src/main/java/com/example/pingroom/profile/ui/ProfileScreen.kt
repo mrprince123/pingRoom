@@ -27,7 +27,9 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import com.example.pingroom.ui.components.PingAvatar
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -69,23 +71,43 @@ fun ProfileScreen(
     var name by remember { mutableStateOf(currentUser.name) }
     var about by remember { mutableStateOf(currentUser.about) }
     var photoUrl by remember { mutableStateOf(currentUser.photoUrl) }
+    var isUploading by remember { mutableStateOf(false) }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         if (uri != null) {
+            isUploading = true
             scope.launch {
                 try {
                     val bytes = com.example.pingroom.util.MediaCompressor.compressImage(context, uri, maxDimension = 512, quality = 85)
-                    val storageRef = FirebaseStorage.getInstance().reference.child("avatars/${currentUser.uid}.jpg")
-                    storageRef.putBytes(bytes).await()
-                    val newUrl = storageRef.downloadUrl.await().toString()
+                    var newUrl = ""
+                    try {
+                        val storageRef = FirebaseStorage.getInstance().reference.child("avatars/${currentUser.uid}.jpg")
+                        storageRef.putBytes(bytes).await()
+                        newUrl = storageRef.downloadUrl.await().toString()
+                    } catch (storageEx: Exception) {
+                        // Fallback to inline compressed Base64 data URL if storage bucket fails
+                        val base64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                        newUrl = "data:image/jpeg;base64,$base64"
+                    }
+
                     photoUrl = newUrl
                     FirebaseFirestore.getInstance().collection("users").document(currentUser.uid)
                         .update("photoUrl", newUrl).await()
+
+                    try {
+                        val req = com.google.firebase.auth.UserProfileChangeRequest.Builder()
+                            .setPhotoUri(Uri.parse(newUrl))
+                            .build()
+                        com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.updateProfile(req)?.await()
+                    } catch (_: Exception) {}
+
                     Toast.makeText(context, "Profile photo updated", Toast.LENGTH_SHORT).show()
                 } catch (e: Exception) {
-                    Toast.makeText(context, e.localizedMessage ?: "Upload error", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, e.localizedMessage ?: "Failed to upload photo", Toast.LENGTH_SHORT).show()
+                } finally {
+                    isUploading = false
                 }
             }
         }
@@ -128,27 +150,23 @@ fun ProfileScreen(
                 modifier = Modifier.size(130.dp),
                 contentAlignment = Alignment.Center
             ) {
-                if (photoUrl.isNotBlank()) {
-                    AsyncImage(
-                        model = photoUrl,
-                        contentDescription = "Avatar",
-                        modifier = Modifier
-                            .size(130.dp)
-                            .clip(CircleShape)
-                    )
-                } else {
+                PingAvatar(
+                    photoUrl = photoUrl,
+                    displayName = name.ifBlank { "User" },
+                    size = 130.dp
+                )
+
+                if (isUploading) {
                     Box(
                         modifier = Modifier
-                            .size(130.dp)
+                            .fillMaxSize()
                             .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.secondaryContainer),
+                            .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.5f)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = currentUser.initials,
-                            fontSize = 44.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        CircularProgressIndicator(
+                            color = androidx.compose.ui.graphics.Color.White,
+                            modifier = Modifier.size(36.dp)
                         )
                     }
                 }
@@ -159,7 +177,7 @@ fun ProfileScreen(
                         .size(42.dp)
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.primary)
-                        .clickable { photoPickerLauncher.launch("image/*") }
+                        .clickable(enabled = !isUploading) { photoPickerLauncher.launch("image/*") }
                         .align(Alignment.BottomEnd),
                     contentAlignment = Alignment.Center
                 ) {

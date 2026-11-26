@@ -14,6 +14,9 @@ data class CallSignaling(
     val callerName: String = "",
     val callerPhotoUrl: String = "",
     val receiverUid: String = "",
+    val receiverName: String = "",
+    val receiverPhotoUrl: String = "",
+    val participants: List<String> = emptyList(),
     val type: CallType = CallType.VIDEO,
     val status: CallSessionStatus = CallSessionStatus.CALLING,
     val offerSdp: String? = null,
@@ -42,7 +45,7 @@ data class StatusStory(
     val caption: String = "",
     val backgroundColorHex: String? = null,
     val timestamp: Long = System.currentTimeMillis(),
-    val expiresAt: Long = System.currentTimeMillis() + (24 * 60 * 60 * 1000),
+    val expiresAt: Long = System.currentTimeMillis() + (12 * 60 * 60 * 1000L),
     val viewers: List<StatusViewer> = emptyList(),
     val privacy: StatusPrivacy = StatusPrivacy.ALL_CONTACTS
 )

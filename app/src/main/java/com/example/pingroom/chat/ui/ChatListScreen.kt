@@ -36,8 +36,12 @@ import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PersonSearch
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Videocam
+import com.example.pingroom.data.model.CallType
+import com.example.pingroom.friends.ui.QrScannerDialog
+import com.example.pingroom.profile.ui.UserProfileDetailDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
@@ -79,6 +83,7 @@ import com.example.pingroom.friends.data.FriendRepository
 import com.example.pingroom.friends.domain.FriendRequest
 import com.example.pingroom.presence.data.UserPresence
 import com.example.pingroom.ui.components.NavTab
+import com.example.pingroom.ui.components.PingAvatar
 import com.example.pingroom.ui.components.PingRoomBottomNav
 import com.example.pingroom.ui.theme.CallAccept
 import com.example.pingroom.ui.theme.LocalThemeController
@@ -105,8 +110,41 @@ fun ChatListScreen(
     val searchQuery by viewModel.searchQuery.collectAsState()
     val themeController = LocalThemeController.current
 
-    var isSearchActive by remember { mutableStateOf(false) }
+    val totalUnreadCount = chats.sumOf { it.unreadCounts[viewModel.currentUserId] ?: 0 }
+
     var selectedChatForActions by remember { mutableStateOf<Chat?>(null) }
+    var showQrScanner by remember { mutableStateOf(false) }
+    var inspectedUser by remember { mutableStateOf<User?>(null) }
+
+    if (showQrScanner) {
+        QrScannerDialog(
+            currentUser = currentUser ?: User(uid = viewModel.currentUserId, name = viewModel.currentUserName),
+            friendRepository = friendRepository ?: com.example.pingroom.friends.data.FriendRepositoryImpl(),
+            onDismiss = { showQrScanner = false },
+            onFriendRequestSent = { showQrScanner = false }
+        )
+    }
+
+    if (inspectedUser != null) {
+        UserProfileDetailDialog(
+            user = inspectedUser!!,
+            currentUser = currentUser ?: User(uid = viewModel.currentUserId, name = viewModel.currentUserName),
+            friendRepository = friendRepository ?: com.example.pingroom.friends.data.FriendRepositoryImpl(),
+            onDismiss = { inspectedUser = null },
+            onStartChat = { targetUser ->
+                inspectedUser = null
+                val targetChat = chats.firstOrNull { it.participants.contains(targetUser.uid) }
+                if (targetChat != null) {
+                    onChatClick(targetChat)
+                } else {
+                    onStartNewChat()
+                }
+            },
+            onStartCall = { _, _ ->
+                inspectedUser = null
+            }
+        )
+    }
 
     Scaffold(
         topBar = {
@@ -116,101 +154,115 @@ fun ChatListScreen(
                     .background(MaterialTheme.colorScheme.surface)
                     .statusBarsPadding()
             ) {
-                if (isSearchActive) {
+                // Top Header Row with Title, Unread Counter Badge, and Action Icons
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { viewModel.onSearchQueryChanged(it) },
-                            placeholder = { Text("Search messages and contacts...", color = MaterialTheme.colorScheme.outline) },
-                            leadingIcon = {
-                                Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.outline)
-                            },
-                            trailingIcon = {
-                                IconButton(onClick = {
-                                    isSearchActive = false
-                                    viewModel.onSearchQueryChanged("")
-                                }) {
-                                    Icon(Icons.Default.Close, contentDescription = "Close search", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(9999.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
-                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
-                                focusedTextColor = MaterialTheme.colorScheme.onSurface,
-                                unfocusedTextColor = MaterialTheme.colorScheme.onSurface
-                            )
-                        )
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
                             text = "Chats",
                             style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
 
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            // Dark / Light Theme Toggle
-                            IconButton(
-                                onClick = { themeController.toggleTheme() },
-                                modifier = Modifier.size(44.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Contrast,
-                                    contentDescription = "Toggle dark theme",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-
-                            // Search Button
-                            IconButton(
-                                onClick = { isSearchActive = true },
-                                modifier = Modifier.size(44.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Search,
-                                    contentDescription = "Search messages and contacts",
-                                    tint = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-
-                            // Profile Avatar
+                        // WhatsApp-style unread counter badge on top
+                        if (totalUnreadCount > 0) {
                             Box(
                                 modifier = Modifier
-                                    .size(38.dp)
                                     .clip(CircleShape)
-                                    .border(1.5.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
-                                    .background(MaterialTheme.colorScheme.secondaryContainer)
-                                    .clickable { onOpenProfile() },
+                                    .background(MaterialTheme.colorScheme.primary)
+                                    .padding(horizontal = 9.dp, vertical = 3.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = viewModel.currentUserName.take(1).ifBlank { "P" }.uppercase(),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    text = "$totalUnreadCount",
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
                                 )
                             }
                         }
                     }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        // QR Scanner Button (Requirement 9)
+                        IconButton(
+                            onClick = { showQrScanner = true },
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.QrCodeScanner,
+                                contentDescription = "Scan QR Code",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        // Dark / Light Theme Toggle
+                        IconButton(
+                            onClick = { themeController.toggleTheme() },
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Contrast,
+                                contentDescription = "Toggle dark theme",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        // Profile Avatar
+                        PingAvatar(
+                            photoUrl = currentUser?.photoUrl,
+                            displayName = viewModel.currentUserName,
+                            size = 38.dp,
+                            onClick = onOpenProfile
+                        )
+                    }
+                }
+
+                // Search Input Box - Visible on the Top at ALL TIMES (Requirement 6)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { viewModel.onSearchQueryChanged(it) },
+                        placeholder = { Text("Search chats or messages…", color = MaterialTheme.colorScheme.outline) },
+                        leadingIcon = {
+                            Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        },
+                        trailingIcon = {
+                            if (searchQuery.isNotBlank()) {
+                                IconButton(onClick = { viewModel.onSearchQueryChanged("") }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Clear search", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(9999.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = MaterialTheme.colorScheme.primary,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f),
+                            focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                            unfocusedTextColor = MaterialTheme.colorScheme.onSurface
+                        )
+                    )
                 }
             }
         },
@@ -252,6 +304,7 @@ fun ChatListScreen(
         bottomBar = {
             PingRoomBottomNav(
                 currentTab = "chats",
+                unreadChatCount = totalUnreadCount,
                 onTabSelected = { tab ->
                     when (tab) {
                         NavTab.CHATS -> { /* Already here */ }
@@ -384,19 +437,25 @@ fun ChatListScreen(
                     OnlineContactsRow(
                         chats = chats,
                         currentUserId = viewModel.currentUserId,
-                        onChatClick = onChatClick
+                        onChatClick = onChatClick,
+                        onAvatarClick = { targetUser -> inspectedUser = targetUser }
                     )
                 }
             }
 
-            // Conversation List: Real chats or Stitch Mock items
+            // Conversation List: Real chats
             if (chats.isNotEmpty()) {
                 items(chats, key = { it.id }) { chat ->
+                    val otherUid = chat.participants.firstOrNull { it != viewModel.currentUserId }.orEmpty()
+                    val partnerName = chat.participantNames[otherUid]?.ifBlank { "User" } ?: "User"
                     M3ConversationCard(
                         chat = chat,
                         currentUserId = viewModel.currentUserId,
                         onClick = { onChatClick(chat) },
-                        onLongClick = { selectedChatForActions = chat }
+                        onLongClick = { selectedChatForActions = chat },
+                        onAvatarClick = {
+                            inspectedUser = User(uid = otherUid, name = partnerName)
+                        }
                     )
                 }
             } else {
@@ -527,60 +586,21 @@ fun ChatListScreen(
 fun OnlineContactsRow(
     chats: List<Chat>,
     currentUserId: String,
-    onChatClick: (Chat) -> Unit
+    onChatClick: (Chat) -> Unit,
+    onAvatarClick: (User) -> Unit = {}
 ) {
-    LazyRow(
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-        contentPadding = PaddingValues(vertical = 4.dp)
-    ) {
-        if (chats.isEmpty()) {
-            items(3) { index ->
-                val sampleNames = listOf("Maya Lin", "Liam Patel", "Chloe Kim")
-                val shortNames = listOf("Maya", "Liam", "Chloe")
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.clickable {
-                        val sampleChat = Chat(
-                            id = "direct_${sampleNames[index].lowercase().replace(" ", "_")}",
-                            isGroup = false,
-                            participants = listOf(currentUserId, sampleNames[index])
-                        )
-                        onChatClick(sampleChat)
-                    }
-                ) {
-                    Box(modifier = Modifier.size(56.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .size(56.dp)
-                                .clip(CircleShape)
-                                .border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
-                                .background(MaterialTheme.colorScheme.secondaryContainer),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = shortNames[index].take(1),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(14.dp)
-                                .clip(CircleShape)
-                                .background(OnlineGreen)
-                                .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape)
-                                .align(Alignment.BottomEnd)
-                        )
-                    }
-                    Text(
-                        text = shortNames[index],
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-            }
-        } else {
+    if (chats.isEmpty()) {
+        Text(
+            text = "No active contacts online right now",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+            modifier = Modifier.padding(vertical = 8.dp)
+        )
+    } else {
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            contentPadding = PaddingValues(vertical = 4.dp)
+        ) {
             items(chats) { chat ->
                 val otherUid = chat.participants.firstOrNull { it != currentUserId }.orEmpty()
                 val partnerName = if (chat.isGroup) {
@@ -591,35 +611,23 @@ fun OnlineContactsRow(
                 }
                 val firstName = partnerName.split(" ").firstOrNull() ?: partnerName
 
+                val photoUrl = chat.participantPhotos[otherUid]
+
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.clickable { onChatClick(chat) }
                 ) {
-                    Box(modifier = Modifier.size(56.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .size(56.dp)
-                                .clip(CircleShape)
-                                .border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
-                                .background(MaterialTheme.colorScheme.secondaryContainer),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = firstName.take(1).uppercase(),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
-                            )
+                    PingAvatar(
+                        photoUrl = photoUrl,
+                        displayName = firstName,
+                        size = 56.dp,
+                        showOnlineBadge = true,
+                        isOnline = true,
+                        onClick = {
+                            onAvatarClick(User(uid = otherUid, name = partnerName, photoUrl = photoUrl.orEmpty()))
                         }
-                        Box(
-                            modifier = Modifier
-                                .size(14.dp)
-                                .clip(CircleShape)
-                                .background(OnlineGreen)
-                                .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape)
-                                .align(Alignment.BottomEnd)
-                        )
-                    }
+                    )
                     Text(
                         text = firstName,
                         style = MaterialTheme.typography.labelMedium,
@@ -636,7 +644,8 @@ fun M3ConversationCard(
     chat: Chat,
     currentUserId: String,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
+    onAvatarClick: () -> Unit = {}
 ) {
     val otherUid = chat.participants.firstOrNull { it != currentUserId }.orEmpty()
     val displayName = if (chat.isGroup) {
@@ -668,29 +677,15 @@ fun M3ConversationCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             // 48.dp Avatar with Online Dot
-            Box(modifier = Modifier.size(48.dp)) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.secondaryContainer),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = displayName.take(2).uppercase(),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(12.dp)
-                        .clip(CircleShape)
-                        .background(OnlineGreen)
-                        .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape)
-                        .align(Alignment.BottomEnd)
-                )
-            }
+            val otherPhoto = chat.participantPhotos[otherUid]
+            PingAvatar(
+                photoUrl = otherPhoto,
+                displayName = displayName,
+                size = 48.dp,
+                showOnlineBadge = !chat.isGroup,
+                isOnline = true,
+                onClick = onAvatarClick
+            )
 
             Spacer(modifier = Modifier.width(14.dp))
 
@@ -771,145 +766,4 @@ fun M3ConversationCard(
     }
 }
 
-data class StitchSampleChat(
-    val name: String,
-    val time: String,
-    val preview: String,
-    val unread: Int = 0,
-    val hasTicks: Boolean = false,
-    val isVideoCall: Boolean = false,
-    val isGroup: Boolean = false,
-    val isOnline: Boolean = false
-)
 
-@Composable
-fun StitchConversationCard(
-    sample: StitchSampleChat,
-    onClick: () -> Unit
-) {
-    val hasUnread = sample.unread > 0
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(
-                if (hasUnread) {
-                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                } else {
-                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)
-                }
-            )
-            .clickable(onClick = onClick)
-            .padding(14.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // 48.dp Avatar
-            Box(modifier = Modifier.size(48.dp)) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.secondaryContainer),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = if (sample.isGroup) "DC" else sample.name.split(" ").mapNotNull { it.firstOrNull()?.toString() }.take(2).joinToString("").uppercase(),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer
-                    )
-                }
-                if (sample.isOnline) {
-                    Box(
-                        modifier = Modifier
-                            .size(12.dp)
-                            .clip(CircleShape)
-                            .background(OnlineGreen)
-                            .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape)
-                            .align(Alignment.BottomEnd)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.width(14.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = sample.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text = sample.time,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (hasUnread) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(3.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        if (sample.hasTicks) {
-                            Icon(
-                                imageVector = Icons.Default.DoneAll,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        } else if (sample.isVideoCall) {
-                            Icon(
-                                imageVector = Icons.Default.Videocam,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                        Text(
-                            text = sample.preview,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (hasUnread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    if (hasUnread) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(9999.dp))
-                                .background(MaterialTheme.colorScheme.primary)
-                                .padding(horizontal = 7.dp, vertical = 2.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = sample.unread.toString(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimary
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}

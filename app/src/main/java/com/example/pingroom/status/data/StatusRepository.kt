@@ -20,8 +20,8 @@ interface StatusRepository {
     fun getActiveStatuses(): Flow<List<StatusStory>>
     fun getMyStatuses(userId: String): Flow<List<StatusStory>>
 
-    suspend fun postTextStatus(userId: String, userName: String, text: String, bgColorHex: String, privacy: StatusPrivacy): Result<StatusStory>
-    suspend fun postMediaStatus(userId: String, userName: String, mediaUri: Uri, caption: String, context: Context, privacy: StatusPrivacy): Result<StatusStory>
+    suspend fun postTextStatus(userId: String, userName: String, text: String, bgColorHex: String, privacy: StatusPrivacy, userPhotoUrl: String = ""): Result<StatusStory>
+    suspend fun postMediaStatus(userId: String, userName: String, mediaUri: Uri, caption: String, context: Context, privacy: StatusPrivacy, userPhotoUrl: String = ""): Result<StatusStory>
     suspend fun recordView(statusId: String, viewerId: String, viewerName: String)
     suspend fun deleteStatus(statusId: String): Result<Unit>
 }
@@ -32,25 +32,27 @@ class StatusRepositoryImpl(
 ) : StatusRepository {
 
     override fun getActiveStatuses(): Flow<List<StatusStory>> = callbackFlow {
-        val now = System.currentTimeMillis()
         val listener = firestore.collection("statuses")
-            .whereGreaterThan("expiresAt", now)
-            .orderBy("expiresAt", Query.Direction.DESCENDING)
             .addSnapshotListener { snapshot, _ ->
-                val list = snapshot?.documents?.mapNotNull { it.toObject(StatusStory::class.java) } ?: emptyList()
+                val now = System.currentTimeMillis()
+                val list = snapshot?.documents?.mapNotNull { it.toObject(StatusStory::class.java) }
+                    ?.filter { it.expiresAt > now }
+                    ?.sortedByDescending { it.timestamp }
+                    ?: emptyList()
                 trySend(list)
             }
         awaitClose { listener.remove() }
     }
 
     override fun getMyStatuses(userId: String): Flow<List<StatusStory>> = callbackFlow {
-        val now = System.currentTimeMillis()
         val listener = firestore.collection("statuses")
             .whereEqualTo("userUid", userId)
-            .whereGreaterThan("expiresAt", now)
-            .orderBy("expiresAt", Query.Direction.ASCENDING)
             .addSnapshotListener { snapshot, _ ->
-                val list = snapshot?.documents?.mapNotNull { it.toObject(StatusStory::class.java) } ?: emptyList()
+                val now = System.currentTimeMillis()
+                val list = snapshot?.documents?.mapNotNull { it.toObject(StatusStory::class.java) }
+                    ?.filter { it.expiresAt > now }
+                    ?.sortedBy { it.timestamp }
+                    ?: emptyList()
                 trySend(list)
             }
         awaitClose { listener.remove() }
@@ -61,7 +63,8 @@ class StatusRepositoryImpl(
         userName: String,
         text: String,
         bgColorHex: String,
-        privacy: StatusPrivacy
+        privacy: StatusPrivacy,
+        userPhotoUrl: String
     ): Result<StatusStory> {
         return try {
             val statusId = UUID.randomUUID().toString()
@@ -70,10 +73,11 @@ class StatusRepositoryImpl(
                 id = statusId,
                 userUid = userId,
                 userName = userName,
+                userPhotoUrl = userPhotoUrl,
                 caption = text,
                 backgroundColorHex = bgColorHex,
                 timestamp = now,
-                expiresAt = now + (24 * 60 * 60 * 1000),
+                expiresAt = now + (24 * 60 * 60 * 1000L),
                 privacy = privacy
             )
             firestore.collection("statuses").document(statusId).set(status).await()
@@ -89,24 +93,32 @@ class StatusRepositoryImpl(
         mediaUri: Uri,
         caption: String,
         context: Context,
-        privacy: StatusPrivacy
+        privacy: StatusPrivacy,
+        userPhotoUrl: String
     ): Result<StatusStory> {
         return try {
             val statusId = UUID.randomUUID().toString()
             val photoBytes = MediaCompressor.compressImage(context, mediaUri)
-            val storageRef = storage.reference.child("statuses/$statusId.jpg")
-            storageRef.putBytes(photoBytes).await()
-            val downloadUrl = storageRef.downloadUrl.await().toString()
+            val downloadUrl = try {
+                val storageRef = storage.reference.child("statuses/$statusId.jpg")
+                storageRef.putBytes(photoBytes).await()
+                storageRef.downloadUrl.await().toString()
+            } catch (_: Exception) {
+                // Free Spark fallback: embed compressed Base64 data URI
+                val base64 = android.util.Base64.encodeToString(photoBytes, android.util.Base64.NO_WRAP)
+                "data:image/jpeg;base64,$base64"
+            }
 
             val now = System.currentTimeMillis()
             val status = StatusStory(
                 id = statusId,
                 userUid = userId,
                 userName = userName,
+                userPhotoUrl = userPhotoUrl,
                 mediaUrl = downloadUrl,
                 caption = caption,
                 timestamp = now,
-                expiresAt = now + (24 * 60 * 60 * 1000),
+                expiresAt = now + (24 * 60 * 60 * 1000L),
                 privacy = privacy
             )
             firestore.collection("statuses").document(statusId).set(status).await()

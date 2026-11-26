@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.pingroom.ui.components.PingAvatar
 import com.example.pingroom.call.data.CallRepository
 import com.example.pingroom.data.model.CallSessionStatus
 import com.example.pingroom.data.model.CallSignaling
@@ -182,7 +183,8 @@ fun CallsHistoryScreen(
             } else {
                 items(callHistory) { call ->
                     val isOutgoing = call.callerUid == currentUserId
-                    val partnerName = if (isOutgoing) "Contact" else call.callerName
+                    val partnerName = if (isOutgoing) call.receiverName.ifBlank { "Contact" } else call.callerName.ifBlank { "Contact" }
+                    val partnerPhoto = if (isOutgoing) call.receiverPhotoUrl else call.callerPhotoUrl
                     val partnerId = if (isOutgoing) call.receiverUid else call.callerUid
 
                     Box(
@@ -197,19 +199,11 @@ fun CallsHistoryScreen(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.secondaryContainer),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = partnerName.take(1).uppercase(),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer
-                                )
-                            }
+                            PingAvatar(
+                                photoUrl = partnerPhoto,
+                                displayName = partnerName,
+                                size = 48.dp
+                            )
 
                             Spacer(modifier = Modifier.width(14.dp))
 

@@ -1,10 +1,17 @@
 package com.example.pingroom
 
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -42,14 +49,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.pingroom.notification.PingNotificationManager
 import com.example.pingroom.auth.data.AuthRepositoryImpl
 import com.example.pingroom.auth.domain.AuthEvent
 import com.example.pingroom.auth.domain.AuthState
@@ -98,9 +108,12 @@ class MainActivity : ComponentActivity() {
     private val contactsRepository = ContactsRepositoryImpl()
     private val friendRepository = com.example.pingroom.friends.data.FriendRepositoryImpl()
 
+    private val intentFlow = kotlinx.coroutines.flow.MutableStateFlow<Intent?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        intentFlow.value = intent
 
         setContent {
             PingRoomTheme {
@@ -110,10 +123,17 @@ class MainActivity : ComponentActivity() {
                     callRepository = callRepository,
                     statusRepository = statusRepository,
                     contactsRepository = contactsRepository,
-                    friendRepository = friendRepository
+                    friendRepository = friendRepository,
+                    intentFlow = intentFlow
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intentFlow.value = intent
     }
 }
 
@@ -124,17 +144,72 @@ fun MainAppNavHost(
     callRepository: CallRepositoryImpl,
     statusRepository: StatusRepositoryImpl,
     contactsRepository: ContactsRepositoryImpl,
-    friendRepository: com.example.pingroom.friends.data.FriendRepository = com.example.pingroom.friends.data.FriendRepositoryImpl()
+    friendRepository: com.example.pingroom.friends.data.FriendRepository = com.example.pingroom.friends.data.FriendRepositoryImpl(),
+    intentFlow: kotlinx.coroutines.flow.StateFlow<Intent?> = kotlinx.coroutines.flow.MutableStateFlow(null)
 ) {
     val navController = rememberNavController()
+    val context = LocalContext.current
     val authViewModel = remember { AuthViewModel(authRepository) }
     val authState by authRepository.authState.collectAsState()
     val currentUser by authRepository.currentUserFlow.collectAsState(initial = null)
     val coroutineScope = rememberCoroutineScope()
 
+    // Request notification permission at runtime on Android 13+ (API 33+)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val notifLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.RequestPermission()
+        ) { /* granted */ }
+        LaunchedEffect(Unit) {
+            val hasPermission = ContextCompat.checkSelfPermission(
+                context, Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!hasPermission) {
+                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
     // Real-time Incoming Calls & Incoming Friend Requests
-    val incomingCall by callRepository.listenToIncomingCalls(currentUser?.uid.orEmpty()).collectAsState(initial = null)
-    val incomingRequests by friendRepository.getIncomingFriendRequests(currentUser?.uid.orEmpty()).collectAsState(initial = emptyList())
+    val incomingCall by remember(currentUser?.uid) {
+        callRepository.listenToIncomingCalls(currentUser?.uid.orEmpty())
+    }.collectAsState(initial = null)
+    val incomingRequests by remember(currentUser?.uid) {
+        friendRepository.getIncomingFriendRequests(currentUser?.uid.orEmpty())
+    }.collectAsState(initial = emptyList())
+
+    // Real-time notification observer for incoming messages across all chats
+    LaunchedEffect(currentUser?.uid) {
+        val uid = currentUser?.uid
+        if (!uid.isNullOrBlank()) {
+            com.example.pingroom.call.service.PingCallListenerService.start(context, uid)
+            val seenMessageIds = mutableSetOf<String>()
+            var isInitial = true
+            chatRepository.getChats(uid).collect { chatList ->
+                for (chat in chatList) {
+                    val lastMsg = chat.lastMessage ?: continue
+                    if (isInitial) {
+                        seenMessageIds.add(lastMsg.id)
+                    } else if (lastMsg.senderId != uid && !seenMessageIds.contains(lastMsg.id)) {
+                        seenMessageIds.add(lastMsg.id)
+                        val otherUid = chat.participants.firstOrNull { it != uid }.orEmpty()
+                        val senderName = if (chat.isGroup) {
+                            "${lastMsg.senderName} (${chat.groupName ?: "Group"})"
+                        } else {
+                            chat.participantNames[otherUid]?.ifBlank { lastMsg.senderName } ?: lastMsg.senderName
+                        }
+                        PingNotificationManager.showMessageNotification(
+                            context = context,
+                            chatId = chat.id,
+                            title = senderName.ifBlank { "New Message" },
+                            content = lastMsg.content,
+                            isOutbound = false
+                        )
+                    }
+                }
+                isInitial = false
+            }
+        }
+    }
 
     var activeChat by remember { mutableStateOf<Chat?>(null) }
     var activeViewerStories by remember { mutableStateOf<List<StatusStory>>(emptyList()) }
@@ -148,7 +223,32 @@ fun MainAppNavHost(
         )
     }
 
-    // Handle Auth Events (Toasts, navigation)
+    // Handle incoming call / chat intent delivery
+    val currentIntent by intentFlow.collectAsState()
+    LaunchedEffect(currentIntent) {
+        val it = currentIntent ?: return@LaunchedEffect
+        val callId = it.getStringExtra("callId")
+        if (!callId.isNullOrBlank()) {
+            val targetUid = it.getStringExtra("targetUid").orEmpty()
+            val partnerName = it.getStringExtra("partnerName") ?: "User"
+            val callType = it.getStringExtra("callType") ?: "VIDEO"
+            val isCaller = it.getBooleanExtra("isCaller", false)
+            navController.navigate("call/$callId/$targetUid/$partnerName/$callType/$isCaller")
+            it.removeExtra("callId")
+        }
+
+        val testNotif = it.getStringExtra("test_notif")
+        if (!testNotif.isNullOrBlank()) {
+            com.example.pingroom.notification.PingNotificationManager.showMessageNotification(
+                context = context,
+                chatId = "test_chat_id",
+                title = it.getStringExtra("test_title") ?: "Sarah Connor",
+                content = testNotif,
+                isOutbound = false
+            )
+            it.removeExtra("test_notif")
+        }
+    }
     LaunchedEffect(Unit) {
         authViewModel.eventFlow.collectLatest { event ->
             when (event) {
@@ -271,6 +371,8 @@ fun MainAppNavHost(
                     ChatScreen(
                         chat = chat,
                         viewModel = chatViewModel,
+                        currentUser = currentUser,
+                        friendRepository = friendRepository,
                         onNavigateBack = { navController.popBackStack() },
                         onStartVoiceCall = { targetUid, partnerName ->
                             val callId = UUID.randomUUID().toString()
@@ -324,7 +426,9 @@ fun MainAppNavHost(
                 StatusScreen(
                     currentUserId = currentUser?.uid.orEmpty(),
                     currentUserName = currentUser?.name.orEmpty().ifBlank { "You" },
+                    currentUserPhotoUrl = currentUser?.photoUrl.orEmpty(),
                     statusRepository = statusRepository,
+                    friendRepository = friendRepository,
                     onOpenStatusViewer = { stories, index ->
                         activeViewerStories = stories
                         activeViewerIndex = index
@@ -393,6 +497,7 @@ fun MainAppNavHost(
                     isCaller = isCaller,
                     currentUserId = currentUser?.uid.orEmpty(),
                     currentUserName = currentUser?.name.orEmpty().ifBlank { "User" },
+                    callerPhotoUrl = currentUser?.photoUrl.orEmpty(),
                     callRepository = callRepository,
                     onCallEnded = { navController.popBackStack() }
                 )
@@ -454,6 +559,7 @@ fun MainAppNavHost(
                     SettingsScreen(
                         currentUser = user,
                         authRepository = authRepository,
+                        friendRepository = friendRepository,
                         onNavigateBack = { navController.popBackStack() },
                         onOpenProfile = { navController.navigate("profile") },
                         onLoggedOut = {
@@ -475,15 +581,12 @@ fun MainAppNavHost(
             IncomingCallOverlay(
                 call = call,
                 onAccept = {
-                    coroutineScope.launch {
-                        callRepository.answerCall(call.callId, "pingroom_answer_sdp")
-                    }
                     navController.navigate(
                         "call/${call.callId}/${call.callerUid}/${call.callerName}/${call.type.name}/false"
                     )
                 },
                 onDecline = {
-                    coroutineScope.launch {
+                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
                         callRepository.declineCall(call.callId)
                     }
                 }

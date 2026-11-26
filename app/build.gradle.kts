@@ -32,15 +32,6 @@ android {
         }
     }
 
-    splits {
-        abi {
-            isEnable = true
-            reset()
-            include("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
-            isUniversalApk = false
-        }
-    }
-
     packaging {
         jniLibs {
             useLegacyPackaging = true
@@ -101,6 +92,12 @@ dependencies {
 
     // Coil
     implementation(libs.coil.compose)
+
+    // ZXing & CameraX for QR Code Generator & Scanner
+    implementation(libs.zxing.core)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
 
     // Coroutines & Lifecycle
     implementation(libs.androidx.lifecycle.viewmodel.ktx)

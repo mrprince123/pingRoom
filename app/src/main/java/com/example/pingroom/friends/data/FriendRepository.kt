@@ -13,6 +13,7 @@ interface FriendRepository {
     fun getOutgoingFriendRequests(userId: String): Flow<List<FriendRequest>>
     suspend fun acceptFriendRequest(request: FriendRequest, currentUser: User): Result<Unit>
     suspend fun rejectFriendRequest(requestId: String): Result<Unit>
+    suspend fun unfriend(currentUserId: String, targetUserId: String): Result<Unit>
     fun getFriends(userId: String): Flow<List<Friend>>
     suspend fun blockUser(currentUserId: String, targetUserId: String): Result<Unit>
     suspend fun unblockUser(currentUserId: String, targetUserId: String): Result<Unit>

@@ -86,11 +86,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.pingroom.data.model.CallType
 import com.example.pingroom.data.model.Chat
 import com.example.pingroom.data.model.Message
 import com.example.pingroom.data.model.MessageStatus
 import com.example.pingroom.data.model.MessageType
+import com.example.pingroom.data.model.User
+import com.example.pingroom.friends.data.FriendRepository
 import com.example.pingroom.presence.data.UserPresence
+import com.example.pingroom.profile.ui.UserProfileDetailDialog
+import com.example.pingroom.ui.components.PingAvatar
 import com.example.pingroom.ui.theme.CallAccept
 import com.example.pingroom.ui.theme.LocalThemeController
 import com.example.pingroom.ui.theme.OnlineGreen
@@ -101,6 +106,8 @@ import com.example.pingroom.util.DateUtils
 fun ChatScreen(
     chat: Chat,
     viewModel: ChatViewModel,
+    currentUser: User? = null,
+    friendRepository: FriendRepository? = null,
     onNavigateBack: () -> Unit,
     onStartVoiceCall: (String, String) -> Unit,
     onStartVideoCall: (String, String) -> Unit,
@@ -119,6 +126,7 @@ fun ChatScreen(
     var showOptionsMenu by remember { mutableStateOf(false) }
     var showDisappearingDialog by remember { mutableStateOf(false) }
     var showWallpaperDialog by remember { mutableStateOf(false) }
+    var showProfileDetail by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
 
@@ -126,6 +134,15 @@ fun ChatScreen(
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
             listState.animateScrollToItem(messages.size - 1)
+        }
+    }
+
+    val otherUid = chat.participants.firstOrNull { it != viewModel.currentUserId }.orEmpty()
+    val partnerName = if (chat.isGroup) {
+        chat.groupName.orEmpty().ifBlank { "Group" }
+    } else {
+        partner?.name.orEmpty().ifBlank {
+            chat.participantNames[otherUid]?.ifBlank { otherUid } ?: otherUid.ifBlank { "User" }
         }
     }
 
@@ -145,17 +162,27 @@ fun ChatScreen(
         }
     }
 
-    val otherUid = chat.participants.firstOrNull { it != viewModel.currentUserId }.orEmpty()
-    val partnerName = if (chat.isGroup) {
-        chat.groupName.orEmpty().ifBlank { "Group" }
-    } else {
-        partner?.name.orEmpty().ifBlank {
-            chat.participantNames[otherUid]?.ifBlank { otherUid } ?: otherUid.ifBlank { "User" }
-        }
-    }
-
-    val isOnline = partnerPresence.isOnline || (!chat.isGroup && partnerName == "Maya Lin")
+    val isOnline = partnerPresence.isOnline
     val isTyping = typingUsers.isNotEmpty()
+
+    if (showProfileDetail) {
+        val targetUser = partner ?: User(
+            uid = otherUid,
+            name = partnerName
+        )
+        UserProfileDetailDialog(
+            user = targetUser,
+            currentUser = currentUser ?: User(uid = viewModel.currentUserId, name = viewModel.currentUserName),
+            friendRepository = friendRepository ?: com.example.pingroom.friends.data.FriendRepositoryImpl(),
+            onDismiss = { showProfileDetail = false },
+            onStartChat = { showProfileDetail = false },
+            onStartCall = { u, type ->
+                showProfileDetail = false
+                if (type == CallType.VIDEO) onStartVideoCall(u.uid, u.name)
+                else onStartVoiceCall(u.uid, u.name)
+            }
+        )
+    }
 
     Scaffold(
         topBar = {
@@ -178,6 +205,7 @@ fun ChatScreen(
                             .weight(1f)
                             .clickable {
                                 if (chat.isGroup) onOpenGroupInfo(chat.id)
+                                else showProfileDetail = true
                             },
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -191,33 +219,29 @@ fun ChatScreen(
                         }
 
                         // 40.dp partner avatar with online badge
-                        Box(modifier = Modifier.size(40.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.secondaryContainer),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = partnerName.take(1).uppercase(),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer
-                                )
+                        val partnerPhoto = partner?.photoUrl?.ifBlank { chat.participantPhotos[otherUid] } ?: chat.participantPhotos[otherUid]
+                        PingAvatar(
+                            photoUrl = partnerPhoto,
+                            displayName = partnerName,
+                            size = 40.dp,
+                            showOnlineBadge = true,
+                            isOnline = isOnline,
+                            onClick = {
+                                if (!chat.isGroup) {
+                                    showProfileDetail = true
+                                }
                             }
-                            if (isOnline) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(11.dp)
-                                        .clip(CircleShape)
-                                        .background(OnlineGreen)
-                                        .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape)
-                                        .align(Alignment.BottomEnd)
-                                )
-                            }
-                        }
+                        )
 
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    if (!chat.isGroup) {
+                                        showProfileDetail = true
+                                    }
+                                }
+                        ) {
                             Text(
                                 text = partnerName,
                                 style = MaterialTheme.typography.titleMedium,
@@ -434,9 +458,10 @@ fun ChatScreen(
                             .background(MaterialTheme.colorScheme.primary)
                             .clickable {
                                 if (inputText.isNotBlank()) {
+                                    val textToSend = inputText.trim()
                                     viewModel.sendTextMessage(
                                         chatId = chat.id,
-                                        text = inputText.trim(),
+                                        text = textToSend,
                                         replyToId = replyingToMessage?.id,
                                         replyToSnippet = replyingToMessage?.content
                                     )

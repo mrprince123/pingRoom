@@ -1,7 +1,9 @@
 package com.example.pingroom.contacts.ui
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,8 +21,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.QrCode
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Badge
@@ -52,6 +56,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -62,7 +67,10 @@ import com.example.pingroom.friends.data.FriendRepository
 import com.example.pingroom.friends.ui.AddFriendByCodeDialog
 import com.example.pingroom.friends.ui.FriendRequestItem
 import com.example.pingroom.friends.ui.MyFriendCodeDialog
+import com.example.pingroom.friends.ui.QrScannerDialog
+import com.example.pingroom.profile.ui.UserProfileDetailDialog
 import com.example.pingroom.ui.theme.OnlineGreen
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -75,22 +83,60 @@ fun ContactsScreen(
     onStartChatWithUser: (User) -> Unit,
     onStartCallWithUser: (User, CallType) -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val allUsers by contactsRepository.getAllRegisteredUsers().collectAsState(initial = emptyList())
     val incomingRequests by friendRepository.getIncomingFriendRequests(currentUserId).collectAsState(initial = emptyList())
+    val outgoingRequests by friendRepository.getOutgoingFriendRequests(currentUserId).collectAsState(initial = emptyList())
     val friendsList by friendRepository.getFriends(currentUserId).collectAsState(initial = emptyList())
 
     var selectedTabIndex by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
     var showMyCodeDialog by remember { mutableStateOf(false) }
     var showAddFriendDialog by remember { mutableStateOf(false) }
+    var showQrScanner by remember { mutableStateOf(false) }
+    var inspectedUser by remember { mutableStateOf<User?>(null) }
+
+    val currentUid = currentUserId.ifBlank { currentUser?.uid.orEmpty() }.ifBlank {
+        try { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid.orEmpty() } catch (_: Exception) { "" }
+    }
+    val currentEmail = currentUser?.email.orEmpty().ifBlank {
+        try { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.email.orEmpty() } catch (_: Exception) { "" }
+    }
 
     val filteredUsers = allUsers.filter { user ->
-        user.uid != currentUserId &&
+        user.uid != currentUid &&
+        (currentEmail.isBlank() || !user.email.equals(currentEmail, ignoreCase = true)) &&
         (searchQuery.isBlank() ||
          user.name.contains(searchQuery, ignoreCase = true) ||
          user.email.contains(searchQuery, ignoreCase = true) ||
          user.friendCode.contains(searchQuery, ignoreCase = true))
+    }
+
+    if (showQrScanner && currentUser != null) {
+        QrScannerDialog(
+            currentUser = currentUser,
+            friendRepository = friendRepository,
+            onDismiss = { showQrScanner = false },
+            onFriendRequestSent = { showQrScanner = false }
+        )
+    }
+
+    if (inspectedUser != null && currentUser != null) {
+        UserProfileDetailDialog(
+            user = inspectedUser!!,
+            currentUser = currentUser,
+            friendRepository = friendRepository,
+            onDismiss = { inspectedUser = null },
+            onStartChat = { targetUser ->
+                inspectedUser = null
+                onStartChatWithUser(targetUser)
+            },
+            onStartCall = { targetUser, type ->
+                inspectedUser = null
+                onStartCallWithUser(targetUser, type)
+            }
+        )
     }
 
     if (showMyCodeDialog && currentUser != null) {
@@ -137,6 +183,13 @@ fun ContactsScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showQrScanner = true }) {
+                        Icon(
+                            imageVector = Icons.Default.QrCodeScanner,
+                            contentDescription = "Scan QR Code",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     IconButton(onClick = { showAddFriendDialog = true }) {
                         Icon(
                             imageVector = Icons.Default.PersonAdd,
@@ -162,7 +215,7 @@ fun ContactsScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            // Tabs: Contacts vs Requests
+            // Tabs: Friends vs All Users vs Requests
             TabRow(
                 selectedTabIndex = selectedTabIndex,
                 containerColor = MaterialTheme.colorScheme.surface,
@@ -180,7 +233,7 @@ fun ContactsScreen(
                     onClick = { selectedTabIndex = 0 },
                     text = {
                         Text(
-                            "All Users (${filteredUsers.size})",
+                            "Friends (${friendsList.size})",
                             fontWeight = FontWeight.SemiBold,
                             color = if (selectedTabIndex == 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -189,6 +242,17 @@ fun ContactsScreen(
                 Tab(
                     selected = selectedTabIndex == 1,
                     onClick = { selectedTabIndex = 1 },
+                    text = {
+                        Text(
+                            "All Users (${filteredUsers.size})",
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (selectedTabIndex == 1) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                )
+                Tab(
+                    selected = selectedTabIndex == 2,
+                    onClick = { selectedTabIndex = 2 },
                     text = {
                         BadgedBox(
                             badge = {
@@ -202,7 +266,7 @@ fun ContactsScreen(
                             Text(
                                 "Requests",
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (selectedTabIndex == 1) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (selectedTabIndex == 2) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -210,6 +274,98 @@ fun ContactsScreen(
             }
 
             if (selectedTabIndex == 0) {
+                // Friends Tab
+                if (friendsList.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PersonAdd,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(52.dp)
+                            )
+                            Text(
+                                text = "No friends connected yet",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Switch to 'All Users' to send a friend request, or use the QR scanner above to add contacts.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            )
+                        }
+                    }
+                } else {
+                    LazyColumn(modifier = Modifier.fillMaxSize()) {
+                        items(friendsList, key = { it.friendUid }) { friend ->
+                            val matchedUser = allUsers.firstOrNull { it.uid == friend.friendUid }
+                                ?: User(uid = friend.friendUid, name = friend.name, email = friend.email, friendCode = friend.friendCode)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { inspectedUser = matchedUser }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.secondaryContainer),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = friend.name.take(1).uppercase().ifBlank { "U" },
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 17.sp
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(14.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = friend.name.ifBlank { "User" },
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = if (friend.friendCode.isNotBlank()) friend.friendCode else friend.email,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 13.sp
+                                    )
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(onClick = { onStartCallWithUser(matchedUser, CallType.AUDIO) }) {
+                                        Icon(Icons.Default.Call, contentDescription = "Audio Call", tint = MaterialTheme.colorScheme.primary)
+                                    }
+                                    IconButton(onClick = { onStartCallWithUser(matchedUser, CallType.VIDEO) }) {
+                                        Icon(Icons.Default.Videocam, contentDescription = "Video Call", tint = MaterialTheme.colorScheme.primary)
+                                    }
+                                    IconButton(onClick = { onStartChatWithUser(matchedUser) }) {
+                                        Icon(Icons.Default.Chat, contentDescription = "Chat", tint = MaterialTheme.colorScheme.primary)
+                                    }
+                                }
+                            }
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.padding(start = 78.dp)
+                            )
+                        }
+                    }
+                }
+            } else if (selectedTabIndex == 1) {
                 // Search field
                 OutlinedTextField(
                     value = searchQuery,
@@ -234,16 +390,22 @@ fun ContactsScreen(
                 LazyColumn(modifier = Modifier.fillMaxSize()) {
                     items(filteredUsers, key = { it.uid }) { contact ->
                         val isBlocked = currentUser?.blockedUsers?.contains(contact.uid) == true
+                        val isFriend = friendsList.any { it.friendUid == contact.uid }
+                        val isOutgoingPending = outgoingRequests.any { it.receiverId == contact.uid }
 
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onStartChatWithUser(contact) }
+                                .clickable { inspectedUser = contact }
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             // Avatar
-                            Box(modifier = Modifier.size(48.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clickable { inspectedUser = contact }
+                            ) {
                                 Box(
                                     modifier = Modifier
                                         .size(48.dp)
@@ -293,16 +455,54 @@ fun ContactsScreen(
                                         )
                                     }
                                 }
-                                Text(
-                                    text = if (isBlocked) "Blocked" else contact.about,
-                                    color = if (isBlocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontSize = 13.sp,
-                                    maxLines = 1
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (isFriend) {
+                                        Text(
+                                            text = "Friend",
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text("·", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+                                    } else if (isOutgoingPending) {
+                                        Text(
+                                            text = "Request Sent",
+                                            color = MaterialTheme.colorScheme.secondary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text("·", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+                                    }
+                                    Text(
+                                        text = if (isBlocked) "Blocked" else contact.about,
+                                        color = if (isBlocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 13.sp,
+                                        maxLines = 1
+                                    )
+                                }
                             }
 
                             // Action buttons
-                            Row {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (!isFriend && !isOutgoingPending && currentUser != null) {
+                                    IconButton(
+                                        onClick = {
+                                            scope.launch {
+                                                val res = friendRepository.sendFriendRequest(currentUser, contact.uid)
+                                                res.onSuccess {
+                                                    Toast.makeText(context, "Friend request sent to ${contact.name}!", Toast.LENGTH_SHORT).show()
+                                                }.onFailure { err ->
+                                                    Toast.makeText(context, err.message ?: "Failed to send request", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        }
+                                    ) {
+                                        Icon(imageVector = Icons.Default.PersonAdd, contentDescription = "Send Friend Request", tint = MaterialTheme.colorScheme.primary)
+                                    }
+                                }
                                 IconButton(onClick = { onStartCallWithUser(contact, CallType.AUDIO) }) {
                                     Icon(imageVector = Icons.Default.Call, contentDescription = "Call", tint = MaterialTheme.colorScheme.primary)
                                 }

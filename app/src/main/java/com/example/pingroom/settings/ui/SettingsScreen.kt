@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.QrCode
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Chat
@@ -65,6 +66,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.pingroom.ui.components.PingAvatar
 import com.example.pingroom.auth.data.AuthRepository
 import com.example.pingroom.data.model.User
 import com.example.pingroom.data.model.UserPreferences
@@ -79,6 +81,7 @@ import kotlinx.coroutines.launch
 fun SettingsScreen(
     currentUser: User,
     authRepository: AuthRepository,
+    friendRepository: com.example.pingroom.friends.data.FriendRepository = com.example.pingroom.friends.data.FriendRepositoryImpl(),
     onNavigateBack: () -> Unit,
     onOpenProfile: () -> Unit,
     onLoggedOut: () -> Unit,
@@ -93,6 +96,7 @@ fun SettingsScreen(
     var showLogoutDialog by remember { mutableStateOf(false) }
     var showDeleteAccountDialog by remember { mutableStateOf(false) }
     var showQrDialog by remember { mutableStateOf(false) }
+    var showQrScanner by remember { mutableStateOf(false) }
     var showWallpaperDialog by remember { mutableStateOf(false) }
 
     var readReceiptsEnabled by remember { mutableStateOf(currentUser.preferences.readReceipts) }
@@ -114,6 +118,15 @@ fun SettingsScreen(
 
     if (showQrDialog) {
         MyFriendCodeDialog(user = currentUser, onDismiss = { showQrDialog = false })
+    }
+
+    if (showQrScanner) {
+        com.example.pingroom.friends.ui.QrScannerDialog(
+            currentUser = currentUser,
+            friendRepository = friendRepository,
+            onDismiss = { showQrScanner = false },
+            onFriendRequestSent = { showQrScanner = false }
+        )
     }
 
     Scaffold(
@@ -141,6 +154,16 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        // QR Scanner Button
+                        IconButton(onClick = { showQrScanner = true }, modifier = Modifier.size(44.dp)) {
+                            Icon(
+                                imageVector = Icons.Default.QrCodeScanner,
+                                contentDescription = "Scan Friend QR Code",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        // Dark / Light Theme Toggle
                         IconButton(onClick = { themeController.toggleTheme() }, modifier = Modifier.size(44.dp)) {
                             Icon(
                                 imageVector = Icons.Default.Contrast,
@@ -157,21 +180,13 @@ fun SettingsScreen(
                             )
                         }
 
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .border(1.5.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
-                                .background(MaterialTheme.colorScheme.secondaryContainer)
-                                .clickable { onOpenProfile() },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = currentUser.initials,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
-                            )
-                        }
+                        PingAvatar(
+                            photoUrl = currentUser.photoUrl,
+                            displayName = currentUser.name,
+                            size = 38.dp,
+                            modifier = Modifier.border(1.5.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+                            onClick = onOpenProfile
+                        )
                     }
                 }
             }
@@ -213,30 +228,14 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(modifier = Modifier.size(56.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .size(56.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.secondaryContainer),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = currentUser.initials,
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(14.dp)
-                                    .clip(CircleShape)
-                                    .background(OnlineGreen)
-                                    .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape)
-                                    .align(Alignment.BottomEnd)
-                            )
-                        }
+                        PingAvatar(
+                            photoUrl = currentUser.photoUrl,
+                            displayName = currentUser.name,
+                            size = 56.dp,
+                            showOnlineBadge = true,
+                            isOnline = currentUser.online,
+                            onClick = onOpenProfile
+                        )
 
                         Spacer(modifier = Modifier.width(16.dp))
 
@@ -312,16 +311,12 @@ fun SettingsScreen(
                             )
                         }
 
-                        IconButton(onClick = {
-                            val code = currentUser.friendCode.ifBlank { "PR-${currentUser.uid.take(6).uppercase()}" }
-                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            clipboard.setPrimaryClip(ClipData.newPlainText("Friend Code", code))
-                            Toast.makeText(context, "Copied code: $code", Toast.LENGTH_SHORT).show()
-                        }) {
+                        IconButton(onClick = { showQrScanner = true }) {
                             Icon(
-                                imageVector = Icons.Default.ChevronRight,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
+                                imageVector = Icons.Default.QrCodeScanner,
+                                contentDescription = "Scan Friend QR",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(24.dp)
                             )
                         }
                     }

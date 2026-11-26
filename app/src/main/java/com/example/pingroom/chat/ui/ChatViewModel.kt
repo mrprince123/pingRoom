@@ -141,7 +141,7 @@ class ChatViewModel(
         replyToSnippet: String? = null
     ) {
         viewModelScope.launch {
-            chatRepository.sendMediaMessage(
+            val result = chatRepository.sendMediaMessage(
                 chatId = chatId,
                 senderId = currentUserId,
                 senderName = currentUserName,
@@ -151,6 +151,13 @@ class ChatViewModel(
                 replyToId = replyToId,
                 replyToSnippet = replyToSnippet
             )
+            result.onFailure { err ->
+                android.widget.Toast.makeText(
+                    context,
+                    err.message ?: "Failed to send media",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            }
         }
     }
 

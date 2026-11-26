@@ -4,9 +4,16 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -27,6 +34,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.FlipCameraAndroid
@@ -36,7 +45,6 @@ import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,7 +63,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -77,6 +87,9 @@ import com.example.pingroom.ui.theme.OnCallDecline
 import com.example.pingroom.ui.theme.OnlineGreen
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.webrtc.IceCandidate
+import org.webrtc.RendererCommon
+import org.webrtc.SessionDescription
 import org.webrtc.SurfaceViewRenderer
 
 @Composable
@@ -88,6 +101,8 @@ fun CallScreen(
     isCaller: Boolean = true,
     currentUserId: String = "",
     currentUserName: String = "",
+    callerPhotoUrl: String = "",
+    receiverPhotoUrl: String = "",
     callRepository: CallRepository,
     onCallEnded: () -> Unit
 ) {
@@ -100,12 +115,42 @@ fun CallScreen(
     var showPermissionRationale by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
 
+    var hasSetRemoteAnswer by remember { mutableStateOf(false) }
+    var hasAnsweredCall by remember { mutableStateOf(false) }
+    var isCallTerminated by remember { mutableStateOf(false) }
+
+    val handleEndCall: () -> Unit = {
+        if (!isCallTerminated) {
+            isCallTerminated = true
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                callRepository.endCall(callId, callDurationSeconds.toLong())
+            }
+            onCallEnded()
+        }
+    }
+
+    // Intercept hardware/system back button so call cuts on both sides
+    BackHandler {
+        handleEndCall()
+    }
+
     val webRtcClient = remember {
-        WebRtcClient(context) { /* ice candidate */ }
+        WebRtcClient(context) { iceCandidate ->
+            coroutineScope.launch {
+                callRepository.addCandidate(
+                    callId = callId,
+                    isCaller = isCaller,
+                    sdpMid = iceCandidate.sdpMid ?: "",
+                    sdpMLineIndex = iceCandidate.sdpMLineIndex,
+                    sdp = iceCandidate.sdp
+                )
+            }
+        }
     }
 
     val isMuted by webRtcClient.isMuted.collectAsState()
     val isVideoEnabled by webRtcClient.isVideoEnabled.collectAsState()
+    val isSpeakerOn by webRtcClient.isSpeakerOn.collectAsState()
 
     // Permissions
     val permissionsLauncher = rememberLauncherForActivityResult(
@@ -129,27 +174,83 @@ fun CallScreen(
         }
     }
 
-    // Caller initiates Firestore signaling document
+    // Initialize WebRTC Peer Connection & Signaling
     LaunchedEffect(callId) {
+        webRtcClient.initLocalMedia(callType)
+        webRtcClient.createPeerConnection(
+            onPeerDisconnected = {
+                handleEndCall()
+            }
+        )
+
         if (isCaller && targetUid.isNotBlank()) {
+            val offer = webRtcClient.createOffer()
             val result = callRepository.initiateCall(
                 callerUid = currentUserId,
                 callerName = currentUserName.ifBlank { "PingRoom User" },
-                callerPhotoUrl = "",
+                callerPhotoUrl = callerPhotoUrl,
                 receiverUid = targetUid,
+                receiverName = partnerName,
+                receiverPhotoUrl = receiverPhotoUrl,
                 type = callType,
-                offerSdp = "pingroom_offer_sdp"
+                offerSdp = offer?.description ?: "pingroom_offer"
             )
             if (result.isFailure) {
                 callStatusText = "Call Failed"
-                delay(1500)
-                onCallEnded()
+                delay(1200)
+                handleEndCall()
             }
         }
     }
 
     // Listen to real-time call session state in Firestore
-    val session by callRepository.listenToCallSession(callId).collectAsState(initial = null)
+    val session by remember(callId) {
+        callRepository.listenToCallSession(callId)
+    }.collectAsState(initial = null)
+
+    // Handle WebRTC Answer for Caller
+    LaunchedEffect(session?.answerSdp) {
+        val answerSdp = session?.answerSdp
+        if (isCaller && !answerSdp.isNullOrBlank() && !hasSetRemoteAnswer) {
+            hasSetRemoteAnswer = true
+            webRtcClient.setRemoteDescription(answerSdp, SessionDescription.Type.ANSWER)
+        }
+    }
+
+    // Handle WebRTC Offer for Receiver
+    LaunchedEffect(session?.offerSdp) {
+        val offerSdp = session?.offerSdp
+        if (!isCaller && !offerSdp.isNullOrBlank() && !hasAnsweredCall) {
+            hasAnsweredCall = true
+            webRtcClient.initLocalMedia(callType)
+            webRtcClient.setRemoteDescription(offerSdp, SessionDescription.Type.OFFER)
+            val answer = webRtcClient.createAnswer()
+            callRepository.answerCall(callId, answer?.description ?: "pingroom_answer")
+        }
+    }
+
+    // Listen to Remote ICE Candidates from Firestore
+    val remoteCandidatesFlow = remember(callId, isCaller) {
+        if (isCaller) callRepository.listenToReceiverCandidates(callId)
+        else callRepository.listenToCallerCandidates(callId)
+    }
+    val remoteCandidates by remoteCandidatesFlow.collectAsState(initial = emptyList())
+    val addedCandidates = remember { mutableSetOf<String>() }
+
+    LaunchedEffect(remoteCandidates) {
+        for (candidateMap in remoteCandidates) {
+            val sdp = candidateMap["sdp"] as? String ?: continue
+            val sdpMid = candidateMap["sdpMid"] as? String ?: ""
+            val sdpMLineIndex = (candidateMap["sdpMLineIndex"] as? Number)?.toInt() ?: 0
+            val key = "$sdpMid:$sdpMLineIndex:$sdp"
+            if (!addedCandidates.contains(key)) {
+                addedCandidates.add(key)
+                webRtcClient.addIceCandidate(IceCandidate(sdpMid, sdpMLineIndex, sdp))
+            }
+        }
+    }
+
+    // Synchronize call status across both sides in real time
     LaunchedEffect(session?.status) {
         when (session?.status) {
             CallSessionStatus.CALLING -> {
@@ -159,22 +260,26 @@ fun CallScreen(
                 callStatusText = "Ringing…"
             }
             CallSessionStatus.CONNECTED -> {
-                callStatusText = "HD Connected"
+                callStatusText = "Connected"
                 isCallConnected = true
             }
             CallSessionStatus.DECLINED -> {
                 callStatusText = "Call Declined"
                 isCallConnected = false
-                delay(1200)
+                isCallTerminated = true
+                delay(300)
                 onCallEnded()
             }
             CallSessionStatus.ENDED -> {
                 callStatusText = "Call Ended"
                 isCallConnected = false
-                delay(1000)
+                isCallTerminated = true
+                delay(300)
                 onCallEnded()
             }
-            null -> {}
+            CallSessionStatus.RECONNECTING -> {
+                callStatusText = "Reconnecting…"
+            }
             else -> {}
         }
     }
@@ -182,7 +287,6 @@ fun CallScreen(
     // Call Duration Timer (ticks only when connected)
     LaunchedEffect(isCallConnected) {
         if (isCallConnected) {
-            callStatusText = "HD Connected"
             while (true) {
                 delay(1000)
                 callDurationSeconds++
@@ -190,15 +294,14 @@ fun CallScreen(
         }
     }
 
-    val handleEndCall: () -> Unit = {
-        coroutineScope.launch {
-            callRepository.endCall(callId, callDurationSeconds.toLong())
-        }
-        onCallEnded()
-    }
-
+    // Clean disposal: if screen leaves, ensure session is marked ENDED in Firestore so partner cuts too
     DisposableEffect(Unit) {
         onDispose {
+            if (!isCallTerminated) {
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                    callRepository.endCall(callId, callDurationSeconds.toLong())
+                }
+            }
             webRtcClient.close()
             stopForegroundService(context)
         }
@@ -208,48 +311,193 @@ fun CallScreen(
     val secs = callDurationSeconds % 60
     val timerString = String.format("%02d:%02d", mins, secs)
 
+    // Pulse animation for audio call
+    val infiniteTransition = rememberInfiniteTransition()
+    val pulseScale1 by infiniteTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.45f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1800, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        )
+    )
+    val pulseAlpha1 by infiniteTransition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1800, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        )
+    )
+
+    val pulseScale2 by infiniteTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.8f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1800, delayMillis = 400, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        )
+    )
+    val pulseAlpha2 by infiniteTransition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1800, delayMillis = 400, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        )
+    )
+
+    // Full screen root layout
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF101416))
+            .background(Color(0xFF061419))
+            .clickable { controlsVisible = !controlsVisible }
     ) {
-        // Full-bleed Remote Video Surface or Audio Avatar
         if (callType == CallType.VIDEO && isVideoEnabled) {
+            // Full-Screen Edge-to-Edge Remote Video
             AndroidView(
                 factory = { ctx ->
                     SurfaceViewRenderer(ctx).apply {
                         init(webRtcClient.eglBase.eglBaseContext, null)
+                        setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
                         setEnableHardwareScaler(true)
+                        webRtcClient.setRemoteRenderer(this)
                     }
                 },
                 modifier = Modifier.fillMaxSize()
             )
-        } else {
-            // Audio Call Mode or Video Off Center Avatar
-            Column(
-                modifier = Modifier.align(Alignment.Center),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+
+            // Draggable / Floating PiP for Self View in Top Right
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = 56.dp, end = 16.dp)
+                    .size(width = 110.dp, height = 155.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .border(2.dp, Color.White.copy(alpha = 0.5f), RoundedCornerShape(18.dp))
+                    .background(Color.Black.copy(alpha = 0.7f))
             ) {
+                AndroidView(
+                    factory = { ctx ->
+                        SurfaceViewRenderer(ctx).apply {
+                            init(webRtcClient.eglBase.eglBaseContext, null)
+                            setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+                            setMirror(true)
+                            setEnableHardwareScaler(true)
+                            webRtcClient.setLocalRenderer(this)
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                // "You" Pill Tag
                 Box(
                     modifier = Modifier
-                        .size(120.dp)
-                        .clip(CircleShape)
-                        .border(3.dp, MaterialTheme.colorScheme.primary, CircleShape)
-                        .background(MaterialTheme.colorScheme.secondaryContainer),
-                    contentAlignment = Alignment.Center
+                        .align(Alignment.BottomStart)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(9999.dp))
+                        .background(Color.Black.copy(alpha = 0.7f))
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
                 ) {
                     Text(
-                        text = partnerName.take(2).uppercase(),
-                        style = MaterialTheme.typography.displayMedium,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                        text = "You",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        fontSize = 11.sp
                     )
                 }
-                Text(
-                    text = partnerName,
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = Color.White
-                )
+            }
+        } else {
+            // Full Screen Immersive Audio Call Experience
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color(0xFF003747),
+                                Color(0xFF001E26),
+                                Color(0xFF030C10)
+                            )
+                        )
+                    )
+            ) {
+                // Center Pulsing Avatar & Identity
+                Column(
+                    modifier = Modifier.align(Alignment.Center),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(18.dp)
+                ) {
+                    Box(
+                        modifier = Modifier.size(170.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        // Outer pulse ring 2
+                        Box(
+                            modifier = Modifier
+                                .size(130.dp)
+                                .scale(pulseScale2)
+                                .alpha(pulseAlpha2)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
+                        )
+                        // Inner pulse ring 1
+                        Box(
+                            modifier = Modifier
+                                .size(130.dp)
+                                .scale(pulseScale1)
+                                .alpha(pulseAlpha1)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary)
+                        )
+
+                        // Main large avatar circle
+                        Box(
+                            modifier = Modifier
+                                .size(130.dp)
+                                .clip(CircleShape)
+                                .border(3.dp, Color.White.copy(alpha = 0.6f), CircleShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = partnerName.take(2).uppercase().ifBlank { "PR" },
+                                style = MaterialTheme.typography.displayMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+
+                        // Live connected dot
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(if (isCallConnected) OnlineGreen else Color(0xFFFFB74D))
+                                .border(3.dp, Color(0xFF001E26), CircleShape)
+                                .align(Alignment.BottomEnd)
+                        )
+                    }
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = partnerName.ifBlank { "PingRoom Contact" },
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                        Text(
+                            text = if (isCallConnected) timerString else callStatusText,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = if (isCallConnected) OnlineGreen else Color.White.copy(alpha = 0.8f)
+                        )
+                    }
+                }
             }
         }
 
@@ -257,7 +505,7 @@ fun CallScreen(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(160.dp)
+                .height(140.dp)
                 .align(Alignment.TopCenter)
                 .background(
                     Brush.verticalGradient(
@@ -266,96 +514,61 @@ fun CallScreen(
                 )
         )
 
-        // Bottom Gradient Scrim
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(220.dp)
-                .align(Alignment.BottomCenter)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f))
-                    )
-                )
-        )
-
-        // Top Call Header
+        // Top Call Header Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Top
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            // Minimize button
             IconButton(
-                onClick = onCallEnded,
+                onClick = { handleEndCall() },
                 modifier = Modifier
                     .size(44.dp)
                     .clip(CircleShape)
-                    .background(DarkSurfaceContainer.copy(alpha = 0.7f))
+                    .background(Color.Black.copy(alpha = 0.5f))
             ) {
                 Icon(
                     imageVector = Icons.Default.KeyboardArrowDown,
-                    contentDescription = "Minimize call",
+                    contentDescription = "Leave Call",
                     tint = Color.White,
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.size(26.dp)
                 )
             }
 
-            // Center: Partner Name & Status Pill Badge
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+            // Top Status Pill
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(9999.dp))
+                    .background(Color.Black.copy(alpha = 0.6f))
+                    .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(9999.dp))
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(if (isCallConnected) OnlineGreen else Color(0xFFFFB74D))
+                )
                 Text(
-                    text = partnerName,
-                    style = MaterialTheme.typography.titleLarge,
+                    text = if (isCallConnected) "$partnerName · $timerString" else "$partnerName · $callStatusText",
+                    style = MaterialTheme.typography.labelMedium,
                     color = Color.White,
                     fontWeight = FontWeight.SemiBold
                 )
-
-                // HD Connected Status Pill Badge
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(9999.dp))
-                        .background(DarkSurfaceContainer.copy(alpha = 0.85f))
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(OnlineGreen)
-                    )
-                    Text(
-                        text = callStatusText,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.White
-                    )
-                    Text(
-                        text = "·",
-                        color = Color.White.copy(alpha = 0.6f)
-                    )
-                    Text(
-                        text = timerString,
-                        style = MonospaceTimerStyle,
-                        color = Color.White
-                    )
-                }
             }
 
-            // Visibility toggle button
             IconButton(
                 onClick = { controlsVisible = !controlsVisible },
                 modifier = Modifier
                     .size(44.dp)
                     .clip(CircleShape)
-                    .background(DarkSurfaceContainer.copy(alpha = 0.7f))
+                    .background(Color.Black.copy(alpha = 0.5f))
             ) {
                 Icon(
                     imageVector = Icons.Default.Visibility,
@@ -366,47 +579,20 @@ fun CallScreen(
             }
         }
 
-        // Draggable Self-View Picture-in-Picture (PiP)
-        if (callType == CallType.VIDEO) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 16.dp, bottom = 110.dp)
-                    .size(width = 112.dp, height = 160.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .border(2.dp, Color.White.copy(alpha = 0.4f), RoundedCornerShape(20.dp))
-                    .background(DarkSurfaceContainer)
-            ) {
-                AndroidView(
-                    factory = { ctx ->
-                        SurfaceViewRenderer(ctx).apply {
-                            init(webRtcClient.eglBase.eglBaseContext, null)
-                            setMirror(true)
-                            webRtcClient.initLocalMedia(callType, this)
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-
-                // "You" Tag Pill
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(8.dp)
-                        .clip(RoundedCornerShape(9999.dp))
-                        .background(Color.Black.copy(alpha = 0.65f))
-                        .padding(horizontal = 8.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = "You",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White
+        // Bottom Gradient Scrim
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(200.dp)
+                .align(Alignment.BottomCenter)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f))
                     )
-                }
-            }
-        }
+                )
+        )
 
-        // Bottom Controls Dock
+        // Floating Bottom Controls Dock
         AnimatedVisibility(
             visible = controlsVisible,
             enter = fadeIn(),
@@ -415,118 +601,106 @@ fun CallScreen(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(start = 16.dp, end = 16.dp, bottom = 16.dp)
+                .padding(horizontal = 20.dp, vertical = 20.dp)
         ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(32.dp))
+                    .background(Color(0xFF16252B).copy(alpha = 0.95f))
+                    .border(1.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(32.dp))
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceAround,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
+                // Mute Mic
+                IconButton(
+                    onClick = { webRtcClient.toggleMute() },
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(DarkSurfaceContainer.copy(alpha = 0.92f))
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceAround,
-                    verticalAlignment = Alignment.CenterVertically
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .background(if (isMuted) CallDecline else DarkSurfaceContainerHigh)
                 ) {
-                    // Mute Mic
+                    Icon(
+                        imageVector = if (isMuted) Icons.Default.MicOff else Icons.Default.Mic,
+                        contentDescription = "Mute mic",
+                        tint = Color.White,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+
+                // Speaker Toggle
+                IconButton(
+                    onClick = { webRtcClient.toggleSpeaker() },
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .background(if (isSpeakerOn) MaterialTheme.colorScheme.primary else DarkSurfaceContainerHigh)
+                ) {
+                    Icon(
+                        imageVector = if (isSpeakerOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeDown,
+                        contentDescription = "Toggle speaker",
+                        tint = Color.White,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+
+                // Video Toggle / Camera Flip
+                if (callType == CallType.VIDEO) {
                     IconButton(
-                        onClick = { webRtcClient.toggleMute() },
+                        onClick = { webRtcClient.toggleVideo() },
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(52.dp)
+                            .clip(CircleShape)
+                            .background(if (!isVideoEnabled) CallDecline else DarkSurfaceContainerHigh)
+                    ) {
+                        Icon(
+                            imageVector = if (isVideoEnabled) Icons.Default.Videocam else Icons.Default.VideocamOff,
+                            contentDescription = "Toggle video",
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = { webRtcClient.flipCamera() },
+                        modifier = Modifier
+                            .size(52.dp)
                             .clip(CircleShape)
                             .background(DarkSurfaceContainerHigh)
                     ) {
                         Icon(
-                            imageVector = if (isMuted) Icons.Default.MicOff else Icons.Default.Mic,
-                            contentDescription = "Mute microphone",
-                            tint = if (isMuted) CallDecline else Color.White,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-
-                    // Turn Off Camera
-                    if (callType == CallType.VIDEO) {
-                        IconButton(
-                            onClick = { webRtcClient.toggleVideo() },
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .background(DarkSurfaceContainerHigh)
-                        ) {
-                            Icon(
-                                imageVector = if (isVideoEnabled) Icons.Default.Videocam else Icons.Default.VideocamOff,
-                                contentDescription = "Toggle camera",
-                                tint = if (isVideoEnabled) Color.White else CallDecline,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-
-                        // Flip Camera
-                        IconButton(
-                            onClick = { webRtcClient.flipCamera() },
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .background(DarkSurfaceContainerHigh)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.FlipCameraAndroid,
-                                contentDescription = "Flip camera",
-                                tint = Color.White,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-                    }
-
-                    // Toggle Speaker
-                    IconButton(
-                        onClick = { /* toggle audio output */ },
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.VolumeUp,
-                            contentDescription = "Speaker",
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-
-                    // End Call Button
-                    Box(
-                        modifier = Modifier
-                            .size(width = 56.dp, height = 44.dp)
-                            .clip(RoundedCornerShape(9999.dp))
-                            .background(CallDecline)
-                            .clickable { handleEndCall() },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.CallEnd,
-                            contentDescription = "End call",
-                            tint = OnCallDecline,
+                            imageVector = Icons.Default.FlipCameraAndroid,
+                            contentDescription = "Flip camera",
+                            tint = Color.White,
                             modifier = Modifier.size(24.dp)
                         )
                     }
                 }
 
-                Text(
-                    text = "Controls auto-hide after 4s of inactivity",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.7f)
-                )
+                // Big Red End Call Button
+                IconButton(
+                    onClick = { handleEndCall() },
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .background(CallDecline)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CallEnd,
+                        contentDescription = "End Call",
+                        tint = OnCallDecline,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
             }
         }
 
-        // Permission explanation dialog if needed
+        // Permission dialog if required
         if (showPermissionRationale) {
             AlertDialog(
                 onDismissRequest = { showPermissionRationale = false },
-                title = { Text("Permissions Required", color = Color.White) },
+                title = { Text("Permissions Required", color = Color.White, fontWeight = FontWeight.Bold) },
                 text = {
                     Text(
                         "PingRoom needs camera and microphone access so you can make HD video and audio calls with your contacts.",
@@ -547,7 +721,7 @@ fun CallScreen(
                 dismissButton = {
                     TextButton(onClick = {
                         showPermissionRationale = false
-                        onCallEnded()
+                        handleEndCall()
                     }) {
                         Text("Cancel", color = Color.White.copy(alpha = 0.7f))
                     }

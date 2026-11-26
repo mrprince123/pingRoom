@@ -14,8 +14,24 @@ import java.util.Date
 import java.util.Locale
 
 object MediaCompressor {
+    const val MAX_MEDIA_SIZE_BYTES = 5 * 1024 * 1024L // 5 MB
+
     /**
-     * Compresses image at given Uri to JPEG byte array with maximum dimension bounds
+     * Retrieves file size from a content Uri in bytes.
+     */
+    fun getFileSize(context: Context, uri: Uri): Long {
+        return try {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use {
+                it.statSize
+            } ?: -1L
+        } catch (_: Exception) {
+            -1L
+        }
+    }
+
+    /**
+     * Compresses image at given Uri to JPEG byte array with maximum dimension bounds,
+     * ensuring it strictly does not exceed 5MB.
      */
     suspend fun compressImage(context: Context, imageUri: Uri, maxDimension: Int = 1280, quality: Int = 80): ByteArray =
         withContext(Dispatchers.IO) {
@@ -42,8 +58,17 @@ object MediaCompressor {
                 originalBitmap
             }
 
-            val outputStream = ByteArrayOutputStream()
-            scaledBitmap.compress(Bitmap.CompressFormat.JPEG, quality, outputStream)
+            var currentQuality = quality
+            var outputStream = ByteArrayOutputStream()
+            scaledBitmap.compress(Bitmap.CompressFormat.JPEG, currentQuality, outputStream)
+
+            // Ensure output is under 5MB
+            while (outputStream.size() > MAX_MEDIA_SIZE_BYTES && currentQuality > 20) {
+                currentQuality -= 20
+                outputStream = ByteArrayOutputStream()
+                scaledBitmap.compress(Bitmap.CompressFormat.JPEG, currentQuality, outputStream)
+            }
+
             outputStream.toByteArray()
         }
 }

@@ -22,6 +22,8 @@ interface CallRepository {
         callerName: String,
         callerPhotoUrl: String,
         receiverUid: String,
+        receiverName: String = "",
+        receiverPhotoUrl: String = "",
         type: CallType,
         offerSdp: String
     ): Result<CallSignaling>
@@ -38,11 +40,20 @@ class CallRepositoryImpl(
 ) : CallRepository {
 
     override fun listenToIncomingCalls(userId: String): Flow<CallSignaling?> = callbackFlow {
+        if (userId.isBlank()) {
+            trySend(null)
+            awaitClose {}
+            return@callbackFlow
+        }
         val listener = firestore.collection("calls")
             .whereEqualTo("receiverUid", userId)
             .whereEqualTo("status", CallSessionStatus.CALLING.name)
             .limit(1)
-            .addSnapshotListener { snapshot, _ ->
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    trySend(null)
+                    return@addSnapshotListener
+                }
                 val call = snapshot?.documents?.firstOrNull()?.toObject(CallSignaling::class.java)
                 trySend(call)
             }
@@ -83,6 +94,8 @@ class CallRepositoryImpl(
         callerName: String,
         callerPhotoUrl: String,
         receiverUid: String,
+        receiverName: String,
+        receiverPhotoUrl: String,
         type: CallType,
         offerSdp: String
     ): Result<CallSignaling> {
@@ -94,6 +107,9 @@ class CallRepositoryImpl(
                 callerName = callerName,
                 callerPhotoUrl = callerPhotoUrl,
                 receiverUid = receiverUid,
+                receiverName = receiverName,
+                receiverPhotoUrl = receiverPhotoUrl,
+                participants = listOf(callerUid, receiverUid),
                 type = type,
                 status = CallSessionStatus.CALLING,
                 offerSdp = offerSdp,
@@ -167,15 +183,40 @@ class CallRepositoryImpl(
     }
 
     override fun getCallHistory(userId: String): Flow<List<CallSignaling>> = callbackFlow {
-        val listener = firestore.collection("calls")
-            .whereIn("status", listOf(CallSessionStatus.CONNECTED.name, CallSessionStatus.ENDED.name, CallSessionStatus.DECLINED.name))
+        if (userId.isBlank()) {
+            trySend(emptyList())
+            awaitClose {}
+            return@callbackFlow
+        }
+
+        var callerCalls = emptyList<CallSignaling>()
+        var receiverCalls = emptyList<CallSignaling>()
+
+        fun emitCombined() {
+            val combined = (callerCalls + receiverCalls)
+                .distinctBy { it.callId }
+                .filter { it.status in listOf(CallSessionStatus.CONNECTED, CallSessionStatus.ENDED, CallSessionStatus.DECLINED) }
+                .sortedByDescending { it.createdAt }
+            trySend(combined)
+        }
+
+        val reg1 = firestore.collection("calls")
+            .whereEqualTo("callerUid", userId)
             .addSnapshotListener { snapshot, _ ->
-                val list = snapshot?.documents?.mapNotNull { it.toObject(CallSignaling::class.java) }
-                    ?.filter { it.callerUid == userId || it.receiverUid == userId }
-                    ?.sortedByDescending { it.createdAt }
-                    ?: emptyList()
-                trySend(list)
+                callerCalls = snapshot?.documents?.mapNotNull { it.toObject(CallSignaling::class.java) } ?: emptyList()
+                emitCombined()
             }
-        awaitClose { listener.remove() }
+
+        val reg2 = firestore.collection("calls")
+            .whereEqualTo("receiverUid", userId)
+            .addSnapshotListener { snapshot, _ ->
+                receiverCalls = snapshot?.documents?.mapNotNull { it.toObject(CallSignaling::class.java) } ?: emptyList()
+                emitCombined()
+            }
+
+        awaitClose {
+            reg1.remove()
+            reg2.remove()
+        }
     }
 }

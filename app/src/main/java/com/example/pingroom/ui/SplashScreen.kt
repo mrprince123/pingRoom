@@ -90,22 +90,8 @@ fun SplashScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                // PingRoom forum brand box
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.primary,
-                    shadowElevation = 8.dp,
-                    modifier = Modifier.size(96.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = pingRoomLogoVector(),
-                            contentDescription = "PingRoom Mark",
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(48.dp)
-                        )
-                    }
-                }
+                // PingRoom brand mark
+                com.example.pingroom.ui.components.PingRoomLogoMark(size = 96.dp)
 
                 Spacer(modifier = Modifier.height(20.dp))
 

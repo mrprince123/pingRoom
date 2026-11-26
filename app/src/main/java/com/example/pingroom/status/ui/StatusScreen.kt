@@ -1,6 +1,7 @@
 package com.example.pingroom.status.ui
 
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -27,6 +28,8 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -36,30 +39,40 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.example.pingroom.data.model.StatusPrivacy
 import com.example.pingroom.data.model.StatusStory
+import com.example.pingroom.friends.data.FriendRepository
 import com.example.pingroom.status.data.StatusRepository
 import com.example.pingroom.ui.components.NavTab
+import com.example.pingroom.ui.components.PingAvatar
 import com.example.pingroom.ui.components.PingRoomBottomNav
 import com.example.pingroom.ui.theme.LocalThemeController
 import com.example.pingroom.ui.theme.OnlineGreen
 import com.example.pingroom.util.DateUtils
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
 @Composable
 fun StatusScreen(
     currentUserId: String,
     currentUserName: String,
+    currentUserPhotoUrl: String = "",
     statusRepository: StatusRepository,
+    friendRepository: FriendRepository? = null,
     onOpenStatusViewer: (List<StatusStory>, Int) -> Unit,
     onChatsTabClick: () -> Unit = {},
     onCallsTabClick: () -> Unit = {},
@@ -69,26 +82,210 @@ fun StatusScreen(
     val scope = rememberCoroutineScope()
     val themeController = LocalThemeController.current
 
+    val friends by (friendRepository?.getFriends(currentUserId) ?: flowOf(emptyList()))
+        .collectAsState(initial = emptyList())
+    val friendUids = remember(friends) { friends.map { it.friendUid }.toSet() }
+
     val allStatuses by statusRepository.getActiveStatuses().collectAsState(initial = emptyList())
     val myStatuses = allStatuses.filter { it.userUid == currentUserId }
-    val othersStatuses = allStatuses.filter { it.userUid != currentUserId }
+    // Only display status updates from accepted friends (or all if user has no friends yet)
+    val othersStatuses = allStatuses.filter { it.userUid != currentUserId && (friendUids.isEmpty() || friendUids.contains(it.userUid)) }
     val groupedOthers = othersStatuses.groupBy { it.userUid }
+
+    var pendingImageUri by remember { mutableStateOf<Uri?>(null) }
+    var imageCaption by remember { mutableStateOf("") }
+    var isPostingStatus by remember { mutableStateOf(false) }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         if (uri != null) {
-            scope.launch {
-                statusRepository.postMediaStatus(
-                    userId = currentUserId,
-                    userName = currentUserName,
-                    mediaUri = uri,
-                    caption = "",
-                    context = context,
-                    privacy = StatusPrivacy.ALL_CONTACTS
-                )
-            }
+            pendingImageUri = uri
+            imageCaption = ""
         }
+    }
+
+    var showTextStatusDialog by remember { mutableStateOf(false) }
+    var textStatusContent by remember { mutableStateOf("") }
+    var selectedColorHex by remember { mutableStateOf("#00546D") }
+
+    val colorsList = listOf("#00546D", "#0A7E8C", "#4A148C", "#1B5E20", "#B71C1C", "#263238")
+
+    // Image Status Confirmation & Caption Dialog
+    if (pendingImageUri != null) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = {
+                if (!isPostingStatus) pendingImageUri = null
+            },
+            title = {
+                Text(
+                    "New Photo Status (24h)",
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(200.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AsyncImage(
+                            model = pendingImageUri,
+                            contentDescription = "Status Preview",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        if (isPostingStatus) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color.Black.copy(alpha = 0.5f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(color = Color.White)
+                            }
+                        }
+                    }
+
+                    androidx.compose.material3.OutlinedTextField(
+                        value = imageCaption,
+                        onValueChange = { imageCaption = it },
+                        placeholder = { Text("Add a caption…") },
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = 3,
+                        enabled = !isPostingStatus,
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val uri = pendingImageUri ?: return@Button
+                        isPostingStatus = true
+                        scope.launch {
+                            val res = statusRepository.postMediaStatus(
+                                userId = currentUserId,
+                                userName = currentUserName,
+                                mediaUri = uri,
+                                caption = imageCaption.trim(),
+                                context = context,
+                                privacy = StatusPrivacy.ALL_CONTACTS,
+                                userPhotoUrl = currentUserPhotoUrl
+                            )
+                            isPostingStatus = false
+                            pendingImageUri = null
+                            if (res.isSuccess) {
+                                Toast.makeText(context, "Status posted", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, "Failed to post status", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    enabled = !isPostingStatus,
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(if (isPostingStatus) "Posting…" else "Post")
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { pendingImageUri = null },
+                    enabled = !isPostingStatus
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showTextStatusDialog) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showTextStatusDialog = false },
+            title = {
+                Text(
+                    "New Status (24h)",
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        "Type what's on your mind. This status will disappear after 24 hours.",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    androidx.compose.material3.OutlinedTextField(
+                        value = textStatusContent,
+                        onValueChange = { textStatusContent = it },
+                        placeholder = { Text("What's on your mind?") },
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = 4,
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    Text("Select Background Color:", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        colorsList.forEach { colorHex ->
+                            val isSelected = selectedColorHex == colorHex
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(android.graphics.Color.parseColor(colorHex)))
+                                    .border(
+                                        width = if (isSelected) 3.dp else 1.dp,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                        shape = CircleShape
+                                    )
+                                    .clickable { selectedColorHex = colorHex }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (textStatusContent.isNotBlank()) {
+                            scope.launch {
+                                statusRepository.postTextStatus(
+                                    userId = currentUserId,
+                                    userName = currentUserName,
+                                    text = textStatusContent.trim(),
+                                    bgColorHex = selectedColorHex,
+                                    privacy = StatusPrivacy.ALL_CONTACTS,
+                                    userPhotoUrl = currentUserPhotoUrl
+                                )
+                                textStatusContent = ""
+                                showTextStatusDialog = false
+                            }
+                        }
+                    },
+                    enabled = textStatusContent.isNotBlank(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("Post Status")
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { showTextStatusDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     Scaffold(
@@ -133,17 +330,7 @@ fun StatusScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 FloatingActionButton(
-                    onClick = {
-                        scope.launch {
-                            statusRepository.postTextStatus(
-                                userId = currentUserId,
-                                userName = currentUserName,
-                                text = "Hello from PingRoom! 🚀",
-                                bgColorHex = "#00546D",
-                                privacy = StatusPrivacy.ALL_CONTACTS
-                            )
-                        }
-                    },
+                    onClick = { showTextStatusDialog = true },
                     containerColor = MaterialTheme.colorScheme.secondaryContainer,
                     contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     shape = RoundedCornerShape(14.dp),
@@ -206,19 +393,11 @@ fun StatusScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(modifier = Modifier.size(52.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .size(52.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.secondaryContainer),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = currentUserName.take(1).uppercase(),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer
-                                )
-                            }
+                            PingAvatar(
+                                photoUrl = currentUserPhotoUrl,
+                                displayName = currentUserName,
+                                size = 52.dp
+                            )
                             Box(
                                 modifier = Modifier
                                     .size(20.dp)
@@ -269,6 +448,7 @@ fun StatusScreen(
 
                 items(groupedOthers.entries.toList()) { (_, stories) ->
                     val posterName = stories.firstOrNull()?.userName ?: "Friend"
+                    val posterPhoto = stories.firstOrNull()?.userPhotoUrl.orEmpty()
 
                     Box(
                         modifier = Modifier
@@ -282,20 +462,11 @@ fun StatusScreen(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(52.dp)
-                                    .clip(CircleShape)
-                                    .border(2.5.dp, MaterialTheme.colorScheme.primary, CircleShape)
-                                    .background(MaterialTheme.colorScheme.secondaryContainer),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = posterName.take(1).uppercase(),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer
-                                )
-                            }
+                            PingAvatar(
+                                photoUrl = posterPhoto,
+                                displayName = posterName,
+                                size = 52.dp
+                            )
 
                             Spacer(modifier = Modifier.width(14.dp))
 

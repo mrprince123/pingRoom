@@ -215,13 +215,22 @@ class ChatRepositoryImpl(
         replyToSnippet: String?
     ): Result<Message> {
         return try {
+            // Validate media size strictly under 5MB
+            val rawFileSize = MediaCompressor.getFileSize(context, mediaUri)
+            if (type != MessageType.IMAGE && rawFileSize > MediaCompressor.MAX_MEDIA_SIZE_BYTES) {
+                return Result.failure(Exception("File size exceeds 5MB limit. Please select media under 5MB."))
+            }
+
             val fileId = UUID.randomUUID().toString()
             val storagePath = "chats/$chatId/${type.name.lowercase()}/$fileId"
             val fileRef = storage.reference.child(storagePath)
 
-            // High compression to strictly respect Spark Plan free storage quotas
+            // High compression to strictly respect Spark Plan free storage quotas and 5MB cap
             val downloadUrl: String = if (type == MessageType.IMAGE) {
                 val compressedBytes = MediaCompressor.compressImage(context, mediaUri)
+                if (compressedBytes.size > MediaCompressor.MAX_MEDIA_SIZE_BYTES) {
+                    return Result.failure(Exception("Compressed image exceeds 5MB limit. Please choose a smaller image."))
+                }
                 fileRef.putBytes(compressedBytes).await()
                 fileRef.downloadUrl.await().toString()
             } else {

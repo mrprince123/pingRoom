@@ -20,6 +20,8 @@ webrtc = "1.2.2"
 coil = "2.7.0"
 room = "2.6.1"
 googleServices = "4.4.2"
+zxing = "3.5.3"
+camerax = "1.4.1"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -59,6 +61,14 @@ stream-webrtc-android = { group = "io.getstream", name = "stream-webrtc-android"
 
 # Coil image loading
 coil-compose = { group = "io.coil-kt", name = "coil-compose", version.ref = "coil" }
+
+# ZXing QR Code Generation & Decoding
+zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" }
+
+# CameraX for QR Scanning
+androidx-camera-camera2 = { group = "androidx.camera", name = "camera-camera2", version.ref = "camerax" }
+androidx-camera-lifecycle = { group = "androidx.camera", name = "camera-lifecycle", version.ref = "camerax" }
+androidx-camera-view = { group = "androidx.camera", name = "camera-view", version.ref = "camerax" }
 
 # Testing
 junit = { group = "junit", name = "junit", version.ref = "junit" }

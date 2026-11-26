@@ -18,6 +18,10 @@ class PingRoomApp : Application() {
         super.onCreate()
         initFirebase()
         createNotificationChannels()
+        val uid = try { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid } catch (_: Exception) { null }
+        if (!uid.isNullOrBlank()) {
+            com.example.pingroom.call.service.PingCallListenerService.start(this, uid)
+        }
     }
 
     private fun initFirebase() {

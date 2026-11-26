@@ -32,8 +32,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.lifecycleScope
 import com.example.pingroom.MainActivity
 import com.example.pingroom.call.data.CallRepositoryImpl
+import com.example.pingroom.data.model.CallSessionStatus
+import com.example.pingroom.ui.components.PingAvatar
 import com.example.pingroom.ui.theme.CallAccept
 import com.example.pingroom.ui.theme.CallDecline
 import com.example.pingroom.ui.theme.DarkSurfaceContainer
@@ -49,28 +52,61 @@ class IncomingCallActivity : ComponentActivity() {
         const val EXTRA_CALL_ID = "extra_call_id"
         const val EXTRA_CALLER_UID = "extra_caller_uid"
         const val EXTRA_CALLER_NAME = "extra_caller_name"
+        const val EXTRA_CALLER_PHOTO_URL = "extra_caller_photo_url"
         const val EXTRA_CALL_TYPE = "extra_call_type"
     }
 
     private val callRepository = CallRepositoryImpl()
+    private var ringtone: android.media.Ringtone? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(
+                android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                android.view.WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD or
+                android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
+                android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+            )
+        }
+
+        try {
+            val ringtoneUri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE)
+            ringtone = android.media.RingtoneManager.getRingtone(applicationContext, ringtoneUri)
+            ringtone?.play()
+        } catch (_: Exception) {}
+
         val callId = intent.getStringExtra(EXTRA_CALL_ID).orEmpty()
         val callerUid = intent.getStringExtra(EXTRA_CALLER_UID).orEmpty()
         val callerName = intent.getStringExtra(EXTRA_CALLER_NAME) ?: "PingRoom Contact"
+        val callerPhotoUrl = intent.getStringExtra(EXTRA_CALLER_PHOTO_URL).orEmpty()
         val callType = intent.getStringExtra(EXTRA_CALL_TYPE) ?: "VIDEO"
+
+        // Automatically cancel incoming call screen immediately if caller hangs up before acceptance
+        if (callId.isNotBlank()) {
+            lifecycleScope.launch {
+                callRepository.listenToCallSession(callId).collect { session ->
+                    if (session == null || session.status == CallSessionStatus.ENDED || session.status == CallSessionStatus.DECLINED) {
+                        try { ringtone?.stop() } catch (_: Exception) {}
+                        finish()
+                    }
+                }
+            }
+        }
 
         setContent {
             PingRoomTheme {
                 IncomingCallContent(
                     callerName = callerName,
+                    callerPhotoUrl = callerPhotoUrl,
                     callType = callType,
                     onAccept = {
-                        CoroutineScope(Dispatchers.IO).launch {
-                            callRepository.answerCall(callId, "answer_sdp")
-                        }
+                        try { ringtone?.stop() } catch (_: Exception) {}
                         val mainIntent = Intent(this@IncomingCallActivity, MainActivity::class.java).apply {
                             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                             putExtra("callId", callId)
@@ -83,6 +119,7 @@ class IncomingCallActivity : ComponentActivity() {
                         finish()
                     },
                     onDecline = {
+                        try { ringtone?.stop() } catch (_: Exception) {}
                         CoroutineScope(Dispatchers.IO).launch {
                             callRepository.declineCall(callId)
                         }
@@ -92,11 +129,17 @@ class IncomingCallActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        try { ringtone?.stop() } catch (_: Exception) {}
+    }
 }
 
 @Composable
 fun IncomingCallContent(
     callerName: String,
+    callerPhotoUrl: String = "",
     callType: String,
     onAccept: () -> Unit,
     onDecline: () -> Unit
@@ -113,20 +156,11 @@ fun IncomingCallContent(
                 .padding(top = 80.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Box(
-                modifier = Modifier
-                    .size(100.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = callerName.take(2).uppercase(),
-                    fontSize = 36.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
+            PingAvatar(
+                photoUrl = callerPhotoUrl,
+                displayName = callerName,
+                size = 104.dp
+            )
 
             Spacer(modifier = Modifier.height(24.dp))
 

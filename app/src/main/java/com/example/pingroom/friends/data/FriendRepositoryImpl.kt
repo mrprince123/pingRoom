@@ -147,7 +147,7 @@ class FriendRepositoryImpl(
     override fun getIncomingFriendRequests(userId: String): Flow<List<FriendRequest>> = callbackFlow {
         if (userId.isBlank()) {
             trySend(emptyList())
-            close()
+            awaitClose {}
             return@callbackFlow
         }
 
@@ -168,7 +168,7 @@ class FriendRepositoryImpl(
     override fun getOutgoingFriendRequests(userId: String): Flow<List<FriendRequest>> = callbackFlow {
         if (userId.isBlank()) {
             trySend(emptyList())
-            close()
+            awaitClose {}
             return@callbackFlow
         }
 
@@ -239,10 +239,41 @@ class FriendRepositoryImpl(
         }
     }
 
+    override suspend fun unfriend(currentUserId: String, targetUserId: String): Result<Unit> {
+        return try {
+            val batch = firestore.batch()
+
+            // 1. Remove from current user's friends subcollection
+            val userFriendRef = firestore.collection("users")
+                .document(currentUserId)
+                .collection("friends")
+                .document(targetUserId)
+            batch.delete(userFriendRef)
+
+            // 2. Remove from target user's friends subcollection
+            val targetFriendRef = firestore.collection("users")
+                .document(targetUserId)
+                .collection("friends")
+                .document(currentUserId)
+            batch.delete(targetFriendRef)
+
+            // 3. Remove friend request documents
+            val req1 = firestore.collection("friend_requests").document("${currentUserId}_${targetUserId}")
+            val req2 = firestore.collection("friend_requests").document("${targetUserId}_${currentUserId}")
+            batch.delete(req1)
+            batch.delete(req2)
+
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     override fun getFriends(userId: String): Flow<List<Friend>> = callbackFlow {
         if (userId.isBlank()) {
             trySend(emptyList())
-            close()
+            awaitClose {}
             return@callbackFlow
         }
 
@@ -285,7 +316,7 @@ class FriendRepositoryImpl(
     override fun getBlockedUsers(currentUserId: String): Flow<List<String>> = callbackFlow {
         if (currentUserId.isBlank()) {
             trySend(emptyList())
-            close()
+            awaitClose {}
             return@callbackFlow
         }
 
