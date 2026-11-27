@@ -5,7 +5,7 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -47,15 +48,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
 import com.example.pingroom.data.model.StatusStory
 import com.example.pingroom.status.data.StatusRepository
 import androidx.compose.material3.MaterialTheme
 import com.example.pingroom.util.DateUtils
+import com.example.pingroom.util.mediaImageModel
+import com.example.pingroom.ui.components.PingRoomLoader
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -78,9 +82,11 @@ fun StatusViewerScreen(
     var currentIndex by remember { mutableIntStateOf(initialIndex.coerceIn(0, stories.size - 1)) }
     val currentStory = stories[currentIndex]
     val isMyStory = currentStory.userUid == currentUserId
+    var isPaused by remember { mutableStateOf(false) }
 
     var replyText by remember { mutableStateOf("") }
     var showViewersSheet by remember { mutableStateOf(false) }
+    var isDeletingStatus by remember { mutableStateOf(false) }
 
     // Record view if viewing someone else's story
     LaunchedEffect(currentIndex) {
@@ -90,13 +96,15 @@ fun StatusViewerScreen(
     }
 
     // Auto-progress timer
-    val progress = remember { Animatable(0f) }
-    LaunchedEffect(currentIndex) {
-        progress.snapTo(0f)
+    val progress = remember(currentIndex) { Animatable(0f) }
+    LaunchedEffect(currentIndex, isPaused) {
+        if (isPaused) return@LaunchedEffect
+        val remainingMillis = (5000 * (1f - progress.value)).toInt().coerceAtLeast(1)
         progress.animateTo(
             targetValue = 1f,
-            animationSpec = tween(durationMillis = 5000, easing = LinearEasing)
+            animationSpec = tween(durationMillis = remainingMillis, easing = LinearEasing)
         )
+        if (isPaused) return@LaunchedEffect
         if (currentIndex < stories.size - 1) {
             currentIndex++
         } else {
@@ -111,6 +119,9 @@ fun StatusViewerScreen(
     } catch (_: Exception) {
         Color.Black
     }
+    val mediaModel = remember(currentStory.mediaUrl) {
+        currentStory.mediaUrl?.let(::mediaImageModel)
+    }
 
     Box(
         modifier = Modifier
@@ -119,10 +130,12 @@ fun StatusViewerScreen(
     ) {
         // Media Image or Centered Text
         if (!currentStory.mediaUrl.isNullOrBlank()) {
-            AsyncImage(
-                model = currentStory.mediaUrl,
+            SubcomposeAsyncImage(
+                model = mediaModel,
                 contentDescription = "Status media",
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize(),
+                loading = { PingRoomLoader(Modifier.fillMaxSize(), "Loading status…") },
+                error = { PingRoomLoader(Modifier.fillMaxSize(), "Status unavailable") }
             )
         } else {
             Box(
@@ -142,30 +155,31 @@ fun StatusViewerScreen(
         }
 
         // Tap Gestures (Left = Prev, Right = Next)
-        Row(modifier = Modifier.fillMaxSize()) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxSize()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) {
-                        if (currentIndex > 0) currentIndex--
-                    }
-            )
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxSize()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) {
-                        if (currentIndex < stories.size - 1) currentIndex++ else onClose()
-                    }
-            )
-        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(currentIndex) {
+                    detectTapGestures(
+                        onPress = {
+                            isPaused = true
+                            try {
+                                tryAwaitRelease()
+                            } finally {
+                                isPaused = false
+                            }
+                        },
+                        onTap = { offset ->
+                            if (offset.x < size.width / 2f) {
+                                if (currentIndex > 0) currentIndex--
+                            } else if (currentIndex < stories.size - 1) {
+                                currentIndex++
+                            } else {
+                                onClose()
+                            }
+                        }
+                    )
+                }
+        )
 
         // Top Progress Bars & Header Overlay
         Column(
@@ -224,13 +238,19 @@ fun StatusViewerScreen(
                 }
 
                 if (isMyStory) {
-                    IconButton(onClick = {
+                    IconButton(enabled = !isDeletingStatus, onClick = {
                         scope.launch {
-                            statusRepository.deleteStatus(currentStory.id)
-                            onClose()
+                            isDeletingStatus = true
+                            try {
+                                statusRepository.deleteStatus(currentStory.id)
+                                onClose()
+                            } finally {
+                                isDeletingStatus = false
+                            }
                         }
                     }) {
-                        Icon(imageVector = Icons.Default.Delete, contentDescription = "Delete", tint = Color.White)
+                        if (isDeletingStatus) CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
+                        else Icon(imageVector = Icons.Default.Delete, contentDescription = "Delete", tint = Color.White)
                     }
                 }
             }

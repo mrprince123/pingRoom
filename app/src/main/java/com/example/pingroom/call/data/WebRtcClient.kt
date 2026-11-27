@@ -51,6 +51,9 @@ class WebRtcClient(
     private var localRenderer: SurfaceViewRenderer? = null
     private val pendingCandidates = mutableListOf<IceCandidate>()
 
+    private val _hasRemoteVideo = MutableStateFlow(false)
+    val hasRemoteVideo = _hasRemoteVideo.asStateFlow()
+
     private val _isMuted = MutableStateFlow(false)
     val isMuted = _isMuted.asStateFlow()
 
@@ -200,12 +203,14 @@ class WebRtcClient(
                 val video = stream?.videoTracks?.firstOrNull()
                 if (video != null) {
                     remoteVideoTrack = video
+                    _hasRemoteVideo.value = true
                     remoteRenderer?.let { video.addSink(it) }
                 }
                 customObserver?.onAddStream(stream)
             }
 
             override fun onRemoveStream(stream: MediaStream?) {
+                _hasRemoteVideo.value = false
                 customObserver?.onRemoveStream(stream)
             }
 
@@ -221,6 +226,7 @@ class WebRtcClient(
                 val track = receiver?.track()
                 if (track is VideoTrack) {
                     remoteVideoTrack = track
+                    _hasRemoteVideo.value = true
                     remoteRenderer?.let { track.addSink(it) }
                 }
                 customObserver?.onAddTrack(receiver, streams)
@@ -230,6 +236,7 @@ class WebRtcClient(
                 val track = transceiver?.receiver?.track()
                 if (track is VideoTrack) {
                     remoteVideoTrack = track
+                    _hasRemoteVideo.value = true
                     remoteRenderer?.let { track.addSink(it) }
                 }
             }
@@ -361,6 +368,7 @@ class WebRtcClient(
 
     fun close() {
         try {
+            _hasRemoteVideo.value = false
             videoCapturer?.stopCapture()
             videoCapturer?.dispose()
             videoCapturer = null

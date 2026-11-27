@@ -227,15 +227,29 @@ class ChatRepositoryImpl(
 
             // High compression to strictly respect Spark Plan free storage quotas and 5MB cap
             val downloadUrl: String = if (type == MessageType.IMAGE) {
-                val compressedBytes = MediaCompressor.compressImage(context, mediaUri)
+                val compressedBytes = MediaCompressor.compressImage(context, mediaUri, maxDimension = 960, quality = 75)
                 if (compressedBytes.size > MediaCompressor.MAX_MEDIA_SIZE_BYTES) {
                     return Result.failure(Exception("Compressed image exceeds 5MB limit. Please choose a smaller image."))
                 }
-                fileRef.putBytes(compressedBytes).await()
-                fileRef.downloadUrl.await().toString()
+                try {
+                    fileRef.putBytes(compressedBytes).await()
+                    fileRef.downloadUrl.await().toString()
+                } catch (_: Exception) {
+                    // Fallback for storage errors or missing bucket in free tier: embed compressed Base64 data URI
+                    val base64 = android.util.Base64.encodeToString(compressedBytes, android.util.Base64.NO_WRAP)
+                    "data:image/jpeg;base64,$base64"
+                }
             } else {
-                fileRef.putFile(mediaUri).await()
-                fileRef.downloadUrl.await().toString()
+                try {
+                    fileRef.putFile(mediaUri).await()
+                    fileRef.downloadUrl.await().toString()
+                } catch (_: Exception) {
+                    val stream = context.contentResolver.openInputStream(mediaUri)
+                    val rawBytes = stream?.readBytes() ?: ByteArray(0)
+                    stream?.close()
+                    val base64 = android.util.Base64.encodeToString(rawBytes, android.util.Base64.NO_WRAP)
+                    "data:application/octet-stream;base64,$base64"
+                }
             }
 
             val chatRef = firestore.collection("chats").document(chatId)
@@ -303,17 +317,23 @@ class ChatRepositoryImpl(
             chatRef.update("unreadCounts.$currentUserId", 0).await()
 
             val unreadQuery = chatRef.collection("messages")
-                .whereNotEqualTo("senderId", currentUserId)
-                .whereNotEqualTo("status", "READ")
-                .limit(20)
+                .whereEqualTo("status", MessageStatus.SENT.name)
+                .limit(50)
                 .get()
                 .await()
 
             val batch = firestore.batch()
+            var count = 0
             for (doc in unreadQuery.documents) {
-                batch.update(doc.reference, "status", MessageStatus.READ.name)
+                val senderId = doc.getString("senderId")
+                if (senderId != currentUserId) {
+                    batch.update(doc.reference, "status", MessageStatus.READ.name)
+                    count++
+                }
             }
-            batch.commit().await()
+            if (count > 0) {
+                batch.commit().await()
+            }
         } catch (_: Exception) {}
     }
 

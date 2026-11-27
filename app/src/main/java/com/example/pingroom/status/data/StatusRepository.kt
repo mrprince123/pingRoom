@@ -17,7 +17,7 @@ import kotlinx.coroutines.tasks.await
 import java.util.UUID
 
 interface StatusRepository {
-    fun getActiveStatuses(): Flow<List<StatusStory>>
+    fun getActiveStatuses(userId: String): Flow<List<StatusStory>>
     fun getMyStatuses(userId: String): Flow<List<StatusStory>>
 
     suspend fun postTextStatus(userId: String, userName: String, text: String, bgColorHex: String, privacy: StatusPrivacy, userPhotoUrl: String = ""): Result<StatusStory>
@@ -31,17 +31,52 @@ class StatusRepositoryImpl(
     private val storage: FirebaseStorage = try { FirebaseStorage.getInstance() } catch (_: Exception) { FirebaseStorage.getInstance() }
 ) : StatusRepository {
 
-    override fun getActiveStatuses(): Flow<List<StatusStory>> = callbackFlow {
-        val listener = firestore.collection("statuses")
-            .addSnapshotListener { snapshot, _ ->
-                val now = System.currentTimeMillis()
-                val list = snapshot?.documents?.mapNotNull { it.toObject(StatusStory::class.java) }
-                    ?.filter { it.expiresAt > now }
-                    ?.sortedByDescending { it.timestamp }
-                    ?: emptyList()
-                trySend(list)
+    override fun getActiveStatuses(userId: String): Flow<List<StatusStory>> = callbackFlow {
+        if (userId.isBlank()) {
+            trySend(emptyList())
+            awaitClose {}
+            return@callbackFlow
+        }
+
+        var publicStatuses = emptyList<StatusStory>()
+        var ownStatuses = emptyList<StatusStory>()
+
+        fun emitStatuses() {
+            val now = System.currentTimeMillis()
+            trySend((publicStatuses + ownStatuses)
+                .distinctBy { it.id }
+                .filter { it.expiresAt > now }
+                .sortedByDescending { it.timestamp })
+        }
+
+        // These constrained queries satisfy Firestore's status read rules.
+        val publicListener = firestore.collection("statuses")
+            .whereEqualTo("privacy", StatusPrivacy.ALL_CONTACTS.name)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    publicStatuses = emptyList()
+                    emitStatuses()
+                    return@addSnapshotListener
+                }
+                publicStatuses = snapshot?.documents?.mapNotNull { it.toObject(StatusStory::class.java) } ?: emptyList()
+                emitStatuses()
             }
-        awaitClose { listener.remove() }
+        val ownListener = firestore.collection("statuses")
+            .whereEqualTo("userUid", userId)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    ownStatuses = emptyList()
+                    emitStatuses()
+                    return@addSnapshotListener
+                }
+                ownStatuses = snapshot?.documents?.mapNotNull { it.toObject(StatusStory::class.java) } ?: emptyList()
+                emitStatuses()
+            }
+
+        awaitClose {
+            publicListener.remove()
+            ownListener.remove()
+        }
     }
 
     override fun getMyStatuses(userId: String): Flow<List<StatusStory>> = callbackFlow {
@@ -98,13 +133,26 @@ class StatusRepositoryImpl(
     ): Result<StatusStory> {
         return try {
             val statusId = UUID.randomUUID().toString()
-            val photoBytes = MediaCompressor.compressImage(context, mediaUri)
+            var photoBytes = MediaCompressor.compressImage(context, mediaUri, maxDimension = 800, quality = 70)
+            if (photoBytes.isEmpty()) {
+                val stream = context.contentResolver.openInputStream(mediaUri)
+                val rawBytes = stream?.readBytes() ?: ByteArray(0)
+                stream?.close()
+                if (rawBytes.isNotEmpty()) {
+                    photoBytes = rawBytes
+                }
+            }
+
+            if (photoBytes.isEmpty()) {
+                return Result.failure(IllegalArgumentException("Could not read the selected image."))
+            }
+
             val downloadUrl = try {
                 val storageRef = storage.reference.child("statuses/$statusId.jpg")
                 storageRef.putBytes(photoBytes).await()
                 storageRef.downloadUrl.await().toString()
             } catch (_: Exception) {
-                // Free Spark fallback: embed compressed Base64 data URI
+                // Free Spark fallback: embed compressed Base64 data URI (compact size to strictly fit Firestore doc limits)
                 val base64 = android.util.Base64.encodeToString(photoBytes, android.util.Base64.NO_WRAP)
                 "data:image/jpeg;base64,$base64"
             }

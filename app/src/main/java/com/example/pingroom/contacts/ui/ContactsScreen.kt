@@ -29,7 +29,9 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -49,6 +51,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -58,6 +61,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.pingroom.contacts.data.ContactsRepository
@@ -69,6 +73,7 @@ import com.example.pingroom.friends.ui.FriendRequestItem
 import com.example.pingroom.friends.ui.MyFriendCodeDialog
 import com.example.pingroom.friends.ui.QrScannerDialog
 import com.example.pingroom.profile.ui.UserProfileDetailDialog
+import com.example.pingroom.ui.components.PingRoomLoader
 import com.example.pingroom.ui.theme.OnlineGreen
 import kotlinx.coroutines.launch
 
@@ -85,7 +90,10 @@ fun ContactsScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val allUsers by contactsRepository.getAllRegisteredUsers().collectAsState(initial = emptyList())
+    val allUsersState by produceState<List<User>?>(null, contactsRepository) {
+        contactsRepository.getAllRegisteredUsers().collect { value = it }
+    }
+    val allUsers = allUsersState.orEmpty()
     val incomingRequests by friendRepository.getIncomingFriendRequests(currentUserId).collectAsState(initial = emptyList())
     val outgoingRequests by friendRepository.getOutgoingFriendRequests(currentUserId).collectAsState(initial = emptyList())
     val friendsList by friendRepository.getFriends(currentUserId).collectAsState(initial = emptyList())
@@ -96,6 +104,8 @@ fun ContactsScreen(
     var showAddFriendDialog by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
     var inspectedUser by remember { mutableStateOf<User?>(null) }
+    var isRefreshing by remember { mutableStateOf(false) }
+    var processingRequestFor by remember { mutableStateOf<String?>(null) }
 
     val currentUid = currentUserId.ifBlank { currentUser?.uid.orEmpty() }.ifBlank {
         try { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid.orEmpty() } catch (_: Exception) { "" }
@@ -273,7 +283,18 @@ fun ContactsScreen(
                 )
             }
 
-            if (selectedTabIndex == 0) {
+            PullToRefreshBox(
+                isRefreshing = isRefreshing,
+                onRefresh = {
+                    scope.launch {
+                        isRefreshing = true
+                        kotlinx.coroutines.delay(800)
+                        isRefreshing = false
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            ) {
+                if (selectedTabIndex == 0) {
                 // Friends Tab
                 if (friendsList.isEmpty()) {
                     Box(
@@ -366,28 +387,36 @@ fun ContactsScreen(
                     }
                 }
             } else if (selectedTabIndex == 1) {
-                // Search field
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search by name, email, or code...", color = MaterialTheme.colorScheme.onSurfaceVariant) },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    singleLine = true,
-                    shape = RoundedCornerShape(24.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                        focusedTextColor = MaterialTheme.colorScheme.onSurface,
-                        unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                Column(modifier = Modifier.fillMaxSize()) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Search by name, email, or code...", color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        singleLine = true,
+                        shape = RoundedCornerShape(24.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = MaterialTheme.colorScheme.primary,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                            focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                            unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        )
                     )
-                )
 
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    if (allUsersState == null) {
+                        PingRoomLoader(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            message = "Loading users…"
+                        )
+                    } else LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 16.dp)
+                    ) {
                     items(filteredUsers, key = { it.uid }) { contact ->
                         val isBlocked = currentUser?.blockedUsers?.contains(contact.uid) == true
                         val isFriend = friendsList.any { it.friendUid == contact.uid }
@@ -438,9 +467,12 @@ fun ContactsScreen(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         text = contact.name.ifBlank { "User" },
+                                        modifier = Modifier.weight(1f),
                                         color = MaterialTheme.colorScheme.onSurface,
                                         fontSize = 16.sp,
-                                        fontWeight = FontWeight.SemiBold
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     if (contact.friendCode.isNotBlank()) {
                                         Spacer(modifier = Modifier.width(8.dp))
@@ -451,7 +483,10 @@ fun ContactsScreen(
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier
                                                 .background(MaterialTheme.colorScheme.secondaryContainer, shape = CircleShape)
-                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
@@ -489,18 +524,28 @@ fun ContactsScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (!isFriend && !isOutgoingPending && currentUser != null) {
                                     IconButton(
+                                        enabled = processingRequestFor == null,
                                         onClick = {
                                             scope.launch {
-                                                val res = friendRepository.sendFriendRequest(currentUser, contact.uid)
-                                                res.onSuccess {
-                                                    Toast.makeText(context, "Friend request sent to ${contact.name}!", Toast.LENGTH_SHORT).show()
-                                                }.onFailure { err ->
-                                                    Toast.makeText(context, err.message ?: "Failed to send request", Toast.LENGTH_SHORT).show()
+                                                processingRequestFor = contact.uid
+                                                try {
+                                                    val res = friendRepository.sendFriendRequest(currentUser, contact.uid)
+                                                    res.onSuccess {
+                                                        Toast.makeText(context, "Friend request sent to ${contact.name}!", Toast.LENGTH_SHORT).show()
+                                                    }.onFailure { err ->
+                                                        Toast.makeText(context, err.message ?: "Failed to send request", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                } finally {
+                                                    processingRequestFor = null
                                                 }
                                             }
                                         }
                                     ) {
-                                        Icon(imageVector = Icons.Default.PersonAdd, contentDescription = "Send Friend Request", tint = MaterialTheme.colorScheme.primary)
+                                        if (processingRequestFor == contact.uid) {
+                                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                        } else {
+                                            Icon(imageVector = Icons.Default.PersonAdd, contentDescription = "Send Friend Request", tint = MaterialTheme.colorScheme.primary)
+                                        }
                                     }
                                 }
                                 IconButton(onClick = { onStartCallWithUser(contact, CallType.AUDIO) }) {
@@ -518,6 +563,7 @@ fun ContactsScreen(
                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                             modifier = Modifier.padding(start = 78.dp)
                         )
+                    }
                     }
                 }
             } else {
@@ -556,6 +602,7 @@ fun ContactsScreen(
                         }
                     }
                 }
+            }
             }
         }
     }

@@ -54,6 +54,7 @@ import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -85,7 +86,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
 import com.example.pingroom.data.model.CallType
 import com.example.pingroom.data.model.Chat
 import com.example.pingroom.data.model.Message
@@ -96,10 +97,16 @@ import com.example.pingroom.friends.data.FriendRepository
 import com.example.pingroom.presence.data.UserPresence
 import com.example.pingroom.profile.ui.UserProfileDetailDialog
 import com.example.pingroom.ui.components.PingAvatar
+import com.example.pingroom.ui.components.PingRoomLoader
+import com.example.pingroom.ui.components.PingRoomLoadingOverlay
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.ui.graphics.Brush
 import com.example.pingroom.ui.theme.CallAccept
 import com.example.pingroom.ui.theme.LocalThemeController
+import com.example.pingroom.ui.theme.OnlineBlue
 import com.example.pingroom.ui.theme.OnlineGreen
 import com.example.pingroom.util.DateUtils
+import com.example.pingroom.util.mediaImageModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -115,6 +122,9 @@ fun ChatScreen(
 ) {
     val context = LocalContext.current
     val messages by viewModel.messages.collectAsState()
+    val isLoadingMessages by viewModel.isLoadingMessages.collectAsState()
+    val isSendingMedia by viewModel.isSendingMedia.collectAsState()
+    val isSendingText by viewModel.isSendingText.collectAsState()
     val partner by viewModel.chatPartner.collectAsState()
     val typingUsers by viewModel.typingUsers.collectAsState()
     val partnerPresence by viewModel.getUserPresence(partner?.uid.orEmpty()).collectAsState(initial = UserPresence())
@@ -127,6 +137,10 @@ fun ChatScreen(
     var showDisappearingDialog by remember { mutableStateOf(false) }
     var showWallpaperDialog by remember { mutableStateOf(false) }
     var showProfileDetail by remember { mutableStateOf(false) }
+    var showEmojiPicker by remember { mutableStateOf(false) }
+    var currentWallpaper by remember(chat.id) {
+        mutableStateOf(chat.wallpaper ?: currentUser?.preferences?.wallpaper ?: "DEFAULT")
+    }
 
     val listState = rememberLazyListState()
 
@@ -250,7 +264,7 @@ fun ChatScreen(
                             )
 
                             val statusText = when {
-                                isTyping -> "Typing…"
+                                isTyping -> "typing…"
                                 chat.isGroup -> "${chat.participants.size} members"
                                 isOnline -> "Online"
                                 partnerPresence.lastSeen > 0L -> DateUtils.formatLastSeen(partnerPresence.lastSeen)
@@ -260,7 +274,8 @@ fun ChatScreen(
                             Text(
                                 text = statusText,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (isOnline || isTyping) CallAccept else MaterialTheme.colorScheme.onSurfaceVariant
+                                fontWeight = if (isTyping) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (isTyping || isOnline) OnlineBlue else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -388,6 +403,41 @@ fun ChatScreen(
                     }
                 }
 
+                // Emoji Picker Row
+                if (showEmojiPicker) {
+                    val emojis = listOf(
+                        "😀", "😂", "🤣", "😍", "🥰", "😎", "🥳", "🤔",
+                        "👍", "👏", "🙌", "🔥", "✨", "💯", "❤️", "💖",
+                        "🎉", "🚀", "💬", "👀", "🙏", "🥺", "😢", "😴"
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f))
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                    ) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            items(emojis) { emoji ->
+                                Text(
+                                    text = emoji,
+                                    fontSize = 24.sp,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            inputText += emoji
+                                            viewModel.onUserTyping(chat.id)
+                                        }
+                                        .padding(4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Composer Row
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -395,6 +445,7 @@ fun ChatScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     IconButton(
+                        enabled = !isSendingMedia,
                         onClick = { mediaPickerLauncher.launch("image/*") },
                         modifier = Modifier.size(44.dp)
                     ) {
@@ -440,11 +491,14 @@ fun ChatScreen(
                             )
                         )
 
-                        IconButton(onClick = { /* Emoji picker or mood */ }, modifier = Modifier.size(36.dp)) {
+                        IconButton(
+                            onClick = { showEmojiPicker = !showEmojiPicker },
+                            modifier = Modifier.size(36.dp)
+                        ) {
                             Icon(
                                 imageVector = Icons.Default.Mood,
                                 contentDescription = "Insert emoji",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = if (showEmojiPicker) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -456,7 +510,7 @@ fun ChatScreen(
                             .size(48.dp)
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.primary)
-                            .clickable {
+                            .clickable(enabled = inputText.isNotBlank() && !isSendingText) {
                                 if (inputText.isNotBlank()) {
                                     val textToSend = inputText.trim()
                                     viewModel.sendTextMessage(
@@ -471,31 +525,64 @@ fun ChatScreen(
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Send,
-                            contentDescription = "Send message",
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(22.dp)
-                        )
+                        if (isSendingText) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Send,
+                                contentDescription = "Send message",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     }
                 }
             }
         },
         containerColor = MaterialTheme.colorScheme.surface
     ) { padding ->
+        val wallpaperBrush = when (currentWallpaper) {
+            "OCEAN" -> Brush.verticalGradient(
+                colors = listOf(Color(0xFF071927), Color(0xFF0F2B48), Color(0xFF0A1B2A))
+            )
+            "AZURE" -> Brush.verticalGradient(
+                colors = listOf(Color(0xFF0B1E36), Color(0xFF103A60), Color(0xFF071526))
+            )
+            "CHARCOAL" -> Brush.verticalGradient(
+                colors = listOf(Color(0xFF18181B), Color(0xFF27272A), Color(0xFF121215))
+            )
+            "EMERALD" -> Brush.verticalGradient(
+                colors = listOf(Color(0xFF081C15), Color(0xFF1B4332), Color(0xFF0D281E))
+            )
+            else -> null
+        }
+
+        val canvasModifier = if (wallpaperBrush != null) {
+            Modifier.fillMaxSize().padding(padding).background(wallpaperBrush)
+        } else {
+            Modifier.fillMaxSize().padding(padding).background(MaterialTheme.colorScheme.surface)
+        }
+
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
+            modifier = canvasModifier
         ) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                if (isLoadingMessages) {
+                    PingRoomLoader(
+                        modifier = Modifier.fillMaxSize(),
+                        message = "Loading messages…"
+                    )
+                } else LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                 // Today Date Divider
                 item {
                     Box(
@@ -556,13 +643,8 @@ fun ChatScreen(
                         onLongClick = { selectedMessageForMenu = message }
                     )
                 }
-
-                // Typing indicator bubble if partner is typing
-                if (isTyping) {
-                    item {
-                        TypingIndicatorBubble(partnerName = partnerName)
-                    }
-                }
+            }
+                PingRoomLoadingOverlay(isSendingMedia, "Sending image…")
             }
         }
 
@@ -614,7 +696,7 @@ fun ChatScreen(
         }
 
         if (showWallpaperDialog) {
-            val wallpapers = listOf("DEFAULT", "EMERALD", "OCEAN", "CHARCOAL")
+            val wallpapers = listOf("DEFAULT", "OCEAN", "AZURE", "CHARCOAL", "EMERALD")
             AlertDialog(
                 onDismissRequest = { showWallpaperDialog = false },
                 title = { Text("Chat Wallpaper", color = MaterialTheme.colorScheme.onSurface) },
@@ -625,6 +707,7 @@ fun ChatScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
+                                        currentWallpaper = wp
                                         viewModel.setChatWallpaper(chat.id, wp)
                                         showWallpaperDialog = false
                                     }
@@ -632,8 +715,9 @@ fun ChatScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 RadioButton(
-                                    selected = (chat.wallpaper ?: "DEFAULT") == wp,
+                                    selected = currentWallpaper == wp,
                                     onClick = {
+                                        currentWallpaper = wp
                                         viewModel.setChatWallpaper(chat.id, wp)
                                         showWallpaperDialog = false
                                     },
@@ -778,13 +862,24 @@ fun StitchMessageBubble(
                         )
                     }
                     MessageType.IMAGE -> {
-                        AsyncImage(
-                            model = message.content,
+                        val imageModel = remember(message.content) { mediaImageModel(message.content) }
+                        SubcomposeAsyncImage(
+                            model = imageModel,
                             contentDescription = "Image attachment",
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(190.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(12.dp)),
+                            loading = {
+                                PingRoomLoader(Modifier.fillMaxSize(), "Loading image…")
+                            },
+                            error = {
+                                Text(
+                                    "Image unavailable",
+                                    modifier = Modifier.padding(16.dp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         )
                     }
                     else -> {
@@ -821,12 +916,12 @@ fun StitchMessageBubble(
 
             if (isFromMe) {
                 val tickIcon = if (message.status == MessageStatus.READ) Icons.Default.DoneAll else Icons.Default.Done
-                val tickTint = if (message.status == MessageStatus.READ) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                val tickTint = if (message.status == MessageStatus.READ) OnlineBlue else MaterialTheme.colorScheme.outline
                 Icon(
                     imageVector = tickIcon,
                     contentDescription = message.status.name,
                     tint = tickTint,
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(16.dp)
                 )
             }
         }

@@ -3,11 +3,12 @@ package com.example.pingroom.ui.theme
 import androidx.compose.ui.graphics.Color
 
 // Semantic Call & Status Accents
-val CallAccept = Color(0xFF15803D)
+val CallAccept = Color(0xFF0284C7)
 val OnCallAccept = Color(0xFFFFFFFF)
 val CallDecline = Color(0xFFDC2626)
 val OnCallDecline = Color(0xFFFFFFFF)
-val OnlineGreen = Color(0xFF16A34A)
+val OnlineBlue = Color(0xFF00B0FF)
+val OnlineGreen = OnlineBlue
 val WarningAmber = Color(0xFFD97706)
 val OnWarning = Color(0xFF2A2A2A)
 

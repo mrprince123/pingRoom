@@ -1,7 +1,8 @@
 package com.example.pingroom.call.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,26 +26,39 @@ import androidx.compose.material.icons.automirrored.filled.CallReceived
 import androidx.compose.material.icons.filled.AddIcCall
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Contrast
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.pingroom.ui.components.PingAvatar
+import com.example.pingroom.ui.components.PingRoomLoader
 import com.example.pingroom.call.data.CallRepository
 import com.example.pingroom.data.model.CallSessionStatus
 import com.example.pingroom.data.model.CallSignaling
@@ -56,6 +70,7 @@ import com.example.pingroom.ui.theme.CallDecline
 import com.example.pingroom.ui.theme.LocalThemeController
 import com.example.pingroom.util.DateUtils
 
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun CallsHistoryScreen(
     currentUserId: String,
@@ -66,8 +81,82 @@ fun CallsHistoryScreen(
     onStatusTabClick: () -> Unit = {},
     onSettingsTabClick: () -> Unit = {}
 ) {
-    val callHistory by callRepository.getCallHistory(currentUserId).collectAsState(initial = emptyList())
+    val callHistoryState by produceState<List<CallSignaling>?>(null, currentUserId) {
+        callRepository.getCallHistory(currentUserId).collect { value = it }
+    }
+    val callHistory = callHistoryState.orEmpty()
     val themeController = LocalThemeController.current
+    val context = LocalContext.current
+    var isRefreshing by remember { mutableStateOf(false) }
+    var selectedCallForDeletion by remember { mutableStateOf<CallSignaling?>(null) }
+    var showClearHistoryConfirmation by remember { mutableStateOf(false) }
+    var isDeletingCall by remember { mutableStateOf(false) }
+    var isClearingHistory by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    if (selectedCallForDeletion != null) {
+        val selectedCall = selectedCallForDeletion!!
+        val partnerName = if (selectedCall.callerUid == currentUserId) {
+            selectedCall.receiverName.ifBlank { "Contact" }
+        } else {
+            selectedCall.callerName.ifBlank { "Contact" }
+        }
+        AlertDialog(
+            onDismissRequest = { selectedCallForDeletion = null },
+            title = { Text("Delete call from history?") },
+            text = { Text("This will remove the call with $partnerName from your history.") },
+            confirmButton = {
+                TextButton(enabled = !isDeletingCall, onClick = {
+                    scope.launch {
+                        isDeletingCall = true
+                        try {
+                            callRepository.deleteCallHistoryItem(selectedCall.callId, currentUserId)
+                                .onSuccess { android.widget.Toast.makeText(context, "Call deleted", android.widget.Toast.LENGTH_SHORT).show() }
+                                .onFailure { error -> android.widget.Toast.makeText(context, error.message ?: "Could not delete call", android.widget.Toast.LENGTH_SHORT).show() }
+                            selectedCallForDeletion = null
+                        } finally {
+                            isDeletingCall = false
+                        }
+                    }
+                }) {
+                    if (isDeletingCall) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    else Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { selectedCallForDeletion = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showClearHistoryConfirmation) {
+        AlertDialog(
+            onDismissRequest = { showClearHistoryConfirmation = false },
+            title = { Text("Clear call history?") },
+            text = { Text("This removes all completed calls from your history. Active calls are kept.") },
+            confirmButton = {
+                TextButton(enabled = !isClearingHistory, onClick = {
+                    scope.launch {
+                        isClearingHistory = true
+                        try {
+                            callRepository.clearCallHistory(currentUserId)
+                                .onSuccess { count -> android.widget.Toast.makeText(context, "$count calls deleted", android.widget.Toast.LENGTH_SHORT).show() }
+                                .onFailure { error -> android.widget.Toast.makeText(context, error.message ?: "Could not clear history", android.widget.Toast.LENGTH_SHORT).show() }
+                            showClearHistoryConfirmation = false
+                        } finally {
+                            isClearingHistory = false
+                        }
+                    }
+                }) {
+                    if (isClearingHistory) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    else Text("Clear all", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearHistoryConfirmation = false }) { Text("Cancel") }
+            }
+        )
+    }
 
     Scaffold(
         topBar = {
@@ -94,6 +183,15 @@ fun CallsHistoryScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        if (callHistory.isNotEmpty()) {
+                            IconButton(onClick = { showClearHistoryConfirmation = true }, modifier = Modifier.size(44.dp)) {
+                                Icon(
+                                    imageVector = Icons.Default.DeleteOutline,
+                                    contentDescription = "Clear call history",
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
                         IconButton(onClick = { themeController.toggleTheme() }, modifier = Modifier.size(44.dp)) {
                             Icon(
                                 imageVector = Icons.Default.Contrast,
@@ -137,13 +235,27 @@ fun CallsHistoryScreen(
         },
         containerColor = MaterialTheme.colorScheme.surface
     ) { padding ->
-        LazyColumn(
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = {
+                scope.launch {
+                    isRefreshing = true
+                    delay(800)
+                    isRefreshing = false
+                }
+            },
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (callHistoryState == null) {
+                PingRoomLoader(Modifier.fillMaxSize(), "Loading call history…")
+            } else LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
             item {
                 Text(
                     text = "RECENT CALLS",
@@ -192,7 +304,10 @@ fun CallsHistoryScreen(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
                             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
-                            .clickable { onStartCall(partnerId, partnerName, call.type) }
+                            .combinedClickable(
+                                onClick = { onStartCall(partnerId, partnerName, call.type) },
+                                onLongClick = { selectedCallForDeletion = call }
+                            )
                             .padding(14.dp)
                     ) {
                         Row(
@@ -253,5 +368,6 @@ fun CallsHistoryScreen(
                 }
             }
         }
+    }
     }
 }

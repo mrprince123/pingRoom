@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -30,10 +31,14 @@ class ChatViewModel(
     private val presenceManager: PresenceManager = FirebasePresenceManager()
 ) : ViewModel() {
 
+    private val _isLoadingChats = MutableStateFlow(true)
+    val isLoadingChats = _isLoadingChats.asStateFlow()
+
     private val _searchQuery = MutableStateFlow("")
     val searchQuery = _searchQuery.asStateFlow()
 
     private val _rawChats = chatRepository.getChats(currentUserId)
+        .onEach { _isLoadingChats.value = false }
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val filteredChats: StateFlow<List<Chat>> = combine(_rawChats, _searchQuery) { chats, query ->
@@ -54,6 +59,12 @@ class ChatViewModel(
     private val _currentChatId = MutableStateFlow<String?>(null)
     private val _messages = MutableStateFlow<List<Message>>(emptyList())
     val messages = _messages.asStateFlow()
+    private val _isLoadingMessages = MutableStateFlow(false)
+    val isLoadingMessages = _isLoadingMessages.asStateFlow()
+    private val _isSendingMedia = MutableStateFlow(false)
+    val isSendingMedia = _isSendingMedia.asStateFlow()
+    private val _isSendingText = MutableStateFlow(false)
+    val isSendingText = _isSendingText.asStateFlow()
 
     private val _chatPartner = MutableStateFlow<User?>(null)
     val chatPartner = _chatPartner.asStateFlow()
@@ -68,10 +79,16 @@ class ChatViewModel(
 
     fun selectChat(chat: Chat) {
         _currentChatId.value = chat.id
+        _messages.value = emptyList()
+        _isLoadingMessages.value = true
         messagesJob?.cancel()
         messagesJob = viewModelScope.launch {
             chatRepository.getMessages(chat.id).collect { msgs ->
                 _messages.value = msgs.filterNot { it.deletedForUids.contains(currentUserId) }
+                _isLoadingMessages.value = false
+                if (msgs.any { it.senderId != currentUserId && it.status != com.example.pingroom.data.model.MessageStatus.READ }) {
+                    chatRepository.markChatAsRead(chat.id, currentUserId)
+                }
             }
         }
 
@@ -118,17 +135,22 @@ class ChatViewModel(
     }
 
     fun sendTextMessage(chatId: String, text: String, replyToId: String? = null, replyToSnippet: String? = null) {
-        if (text.isBlank()) return
+        if (text.isBlank() || _isSendingText.value) return
         viewModelScope.launch {
-            chatRepository.sendTextMessage(
-                chatId = chatId,
-                senderId = currentUserId,
-                senderName = currentUserName,
-                text = text.trim(),
-                replyToId = replyToId,
-                replyToSnippet = replyToSnippet
-            )
-            presenceManager.setTyping(chatId, currentUserId, false)
+            _isSendingText.value = true
+            try {
+                chatRepository.sendTextMessage(
+                    chatId = chatId,
+                    senderId = currentUserId,
+                    senderName = currentUserName,
+                    text = text.trim(),
+                    replyToId = replyToId,
+                    replyToSnippet = replyToSnippet
+                )
+                presenceManager.setTyping(chatId, currentUserId, false)
+            } finally {
+                _isSendingText.value = false
+            }
         }
     }
 
@@ -141,22 +163,27 @@ class ChatViewModel(
         replyToSnippet: String? = null
     ) {
         viewModelScope.launch {
-            val result = chatRepository.sendMediaMessage(
-                chatId = chatId,
-                senderId = currentUserId,
-                senderName = currentUserName,
-                mediaUri = mediaUri,
-                type = type,
-                context = context,
-                replyToId = replyToId,
-                replyToSnippet = replyToSnippet
-            )
-            result.onFailure { err ->
-                android.widget.Toast.makeText(
-                    context,
-                    err.message ?: "Failed to send media",
-                    android.widget.Toast.LENGTH_LONG
-                ).show()
+            _isSendingMedia.value = true
+            try {
+                val result = chatRepository.sendMediaMessage(
+                    chatId = chatId,
+                    senderId = currentUserId,
+                    senderName = currentUserName,
+                    mediaUri = mediaUri,
+                    type = type,
+                    context = context,
+                    replyToId = replyToId,
+                    replyToSnippet = replyToSnippet
+                )
+                result.onFailure { err ->
+                    android.widget.Toast.makeText(
+                        context,
+                        err.message ?: "Failed to send media",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                }
+            } finally {
+                _isSendingMedia.value = false
             }
         }
     }

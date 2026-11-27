@@ -272,17 +272,40 @@ fun MainAppNavHost(
         }
     }
 
-    // Determine initial route based on session
-    val startDestination = when (authState) {
-        is AuthState.Authenticated -> "chat_list"
-        is AuthState.EmailNotVerified -> "verify_email/${(authState as AuthState.EmailNotVerified).email}"
-        else -> "login"
+    // Determine initial route based on session: if logged in, go directly to chat_list
+    val isAlreadyLoggedIn = remember {
+        try {
+            com.google.firebase.auth.FirebaseAuth.getInstance().currentUser != null
+        } catch (_: Exception) {
+            false
+        }
+    }
+    val initialRoute = remember {
+        if (isAlreadyLoggedIn) "chat_list" else "splash"
+    }
+
+    LaunchedEffect(authState) {
+        if (authState is AuthState.Authenticated) {
+            val currentRoute = navController.currentDestination?.route
+            if (currentRoute in listOf("splash", "login", null)) {
+                navController.navigate("chat_list") {
+                    popUpTo(navController.graph.startDestinationId) { inclusive = true }
+                }
+            }
+        } else if (authState is AuthState.Unauthenticated) {
+            val currentRoute = navController.currentDestination?.route
+            if (currentRoute !in listOf("splash", "login", "register", "forgot_password", null)) {
+                navController.navigate("login") {
+                    popUpTo(0) { inclusive = true }
+                }
+            }
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
         NavHost(
             navController = navController,
-            startDestination = "splash"
+            startDestination = initialRoute
         ) {
             // --- Splash Screen ---
             composable("splash") {
@@ -548,6 +571,7 @@ fun MainAppNavHost(
                 currentUser?.let { user ->
                     ProfileScreen(
                         currentUser = user,
+                        authRepository = authRepository,
                         onNavigateBack = { navController.popBackStack() }
                     )
                 }

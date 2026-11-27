@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -20,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
 import com.example.pingroom.ui.theme.OnlineGreen
+import com.example.pingroom.util.mediaImageModel
 
 @Composable
 fun PingAvatar(
@@ -38,6 +40,7 @@ fun PingAvatar(
         else -> 11.dp
     }
     val fontSize = (size.value * 0.4f).sp
+    val imageModel = remember(photoUrl) { photoUrl?.let(::mediaImageModel) }
 
     Box(
         modifier = modifier
@@ -45,9 +48,9 @@ fun PingAvatar(
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
         contentAlignment = Alignment.Center
     ) {
-        if (!photoUrl.isNullOrBlank()) {
+        if (imageModel != null) {
             SubcomposeAsyncImage(
-                model = photoUrl,
+                model = imageModel,
                 contentDescription = displayName,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier

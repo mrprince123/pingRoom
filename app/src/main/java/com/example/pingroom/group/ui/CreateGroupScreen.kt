@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -52,9 +53,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
 import com.example.pingroom.chat.data.ChatRepository
 import com.example.pingroom.data.model.User
+import com.example.pingroom.ui.components.PingRoomLoader
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -72,6 +74,7 @@ fun CreateGroupScreen(
     var groupName by remember { mutableStateOf("") }
     var groupDescription by remember { mutableStateOf("") }
     var selectedPhotoUri by remember { mutableStateOf<Uri?>(null) }
+    var isCreatingGroup by remember { mutableStateOf(false) }
     val selectedMemberUids = remember { mutableStateListOf<String>() }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -125,10 +128,12 @@ fun CreateGroupScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     if (selectedPhotoUri != null) {
-                        AsyncImage(
+                        SubcomposeAsyncImage(
                             model = selectedPhotoUri,
                             contentDescription = "Group Icon",
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier.fillMaxSize(),
+                            loading = { PingRoomLoader(Modifier.fillMaxSize()) },
+                            error = { Icon(Icons.Default.CameraAlt, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
                         )
                     } else {
                         Icon(
@@ -267,34 +272,41 @@ fun CreateGroupScreen(
                     }
 
                     scope.launch {
-                        val result = chatRepository.createGroupChat(
-                            name = groupName.trim(),
-                            description = groupDescription.trim(),
-                            photoUri = selectedPhotoUri,
-                            adminId = currentUserId,
-                            memberIds = selectedMemberUids.toList(),
-                            context = context
-                        )
-                        result.onSuccess { createdChat ->
-                            Toast.makeText(context, "Group created!", Toast.LENGTH_SHORT).show()
-                            onGroupCreated(createdChat.id)
-                        }.onFailure {
-                            Toast.makeText(context, it.localizedMessage ?: "Creation failed", Toast.LENGTH_SHORT).show()
+                        isCreatingGroup = true
+                        try {
+                            val result = chatRepository.createGroupChat(
+                                name = groupName.trim(),
+                                description = groupDescription.trim(),
+                                photoUri = selectedPhotoUri,
+                                adminId = currentUserId,
+                                memberIds = selectedMemberUids.toList(),
+                                context = context
+                            )
+                            result.onSuccess { createdChat ->
+                                Toast.makeText(context, "Group created!", Toast.LENGTH_SHORT).show()
+                                onGroupCreated(createdChat.id)
+                            }.onFailure {
+                                Toast.makeText(context, it.localizedMessage ?: "Creation failed", Toast.LENGTH_SHORT).show()
+                            }
+                        } finally {
+                            isCreatingGroup = false
                         }
                     }
                 },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(50.dp),
+                enabled = !isCreatingGroup,
                 shape = RoundedCornerShape(25.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary
                 )
             ) {
-                Icon(imageVector = Icons.Default.Check, contentDescription = null)
+                if (isCreatingGroup) CircularProgressIndicator(Modifier.size(20.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp)
+                else Icon(imageVector = Icons.Default.Check, contentDescription = null)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(text = "Create Group", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Text(text = if (isCreatingGroup) "Creating…" else "Create Group", fontWeight = FontWeight.Bold, fontSize = 16.sp)
             }
         }
     }

@@ -46,6 +46,7 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -54,6 +55,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -84,7 +86,9 @@ import com.example.pingroom.friends.domain.FriendRequest
 import com.example.pingroom.presence.data.UserPresence
 import com.example.pingroom.ui.components.NavTab
 import com.example.pingroom.ui.components.PingAvatar
+import com.example.pingroom.ui.components.PingRoomLogoMark
 import com.example.pingroom.ui.components.PingRoomBottomNav
+import com.example.pingroom.ui.components.PingRoomLoader
 import com.example.pingroom.ui.theme.CallAccept
 import com.example.pingroom.ui.theme.LocalThemeController
 import com.example.pingroom.ui.theme.OnlineGreen
@@ -107,14 +111,17 @@ fun ChatListScreen(
     onOpenProfile: () -> Unit = onOpenSettings
 ) {
     val chats by viewModel.filteredChats.collectAsState()
+    val isLoadingChats by viewModel.isLoadingChats.collectAsState()
     val searchQuery by viewModel.searchQuery.collectAsState()
     val themeController = LocalThemeController.current
+    val scope = rememberCoroutineScope()
 
     val totalUnreadCount = chats.sumOf { it.unreadCounts[viewModel.currentUserId] ?: 0 }
 
     var selectedChatForActions by remember { mutableStateOf<Chat?>(null) }
     var showQrScanner by remember { mutableStateOf(false) }
     var inspectedUser by remember { mutableStateOf<User?>(null) }
+    var isRefreshing by remember { mutableStateOf(false) }
 
     if (showQrScanner) {
         QrScannerDialog(
@@ -166,6 +173,7 @@ fun ChatListScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        PingRoomLogoMark(size = 36.dp)
                         Text(
                             text = "Chats",
                             style = MaterialTheme.typography.headlineMedium,
@@ -317,13 +325,30 @@ fun ChatListScreen(
         },
         containerColor = MaterialTheme.colorScheme.surface
     ) { padding ->
-        LazyColumn(
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = {
+                scope.launch {
+                    isRefreshing = true
+                    kotlinx.coroutines.delay(800)
+                    isRefreshing = false
+                }
+            },
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (isLoadingChats) {
+                PingRoomLoader(
+                    modifier = Modifier.fillMaxSize(),
+                    message = "Loading chats…"
+                )
+            } else LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
             // Incoming Friend Requests Banner
             if (incomingRequests.isNotEmpty()) {
                 item {
@@ -388,7 +413,8 @@ fun ChatListScreen(
                                         },
                                         enabled = !isProcessing
                                     ) {
-                                        Icon(
+                                        if (isProcessing) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                        else Icon(
                                             imageVector = Icons.Default.Check,
                                             contentDescription = "Accept",
                                             tint = CallAccept
@@ -406,7 +432,8 @@ fun ChatListScreen(
                                         },
                                         enabled = !isProcessing
                                     ) {
-                                        Icon(
+                                        if (isProcessing) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                        else Icon(
                                             imageVector = Icons.Default.Close,
                                             contentDescription = "Decline",
                                             tint = MaterialTheme.colorScheme.error
@@ -416,30 +443,6 @@ fun ChatListScreen(
                             }
                         }
                     }
-                }
-            }
-
-            // Horizontal "ONLINE NOW" Section
-            item {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp, bottom = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = "ONLINE NOW",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        letterSpacing = 1.2.sp
-                    )
-
-                    OnlineContactsRow(
-                        chats = chats,
-                        currentUserId = viewModel.currentUserId,
-                        onChatClick = onChatClick,
-                        onAvatarClick = { targetUser -> inspectedUser = targetUser }
-                    )
                 }
             }
 
@@ -515,6 +518,7 @@ fun ChatListScreen(
             item {
                 Spacer(modifier = Modifier.height(72.dp))
             }
+        }
         }
 
         // Long-press Actions Bottom Sheet

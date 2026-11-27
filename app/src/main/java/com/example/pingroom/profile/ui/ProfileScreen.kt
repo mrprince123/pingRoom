@@ -30,6 +30,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.example.pingroom.ui.components.PingAvatar
+import com.example.pingroom.auth.data.AuthRepository
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -63,6 +64,7 @@ import kotlinx.coroutines.tasks.await
 @Composable
 fun ProfileScreen(
     currentUser: User,
+    authRepository: AuthRepository,
     onNavigateBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -72,6 +74,7 @@ fun ProfileScreen(
     var about by remember { mutableStateOf(currentUser.about) }
     var photoUrl by remember { mutableStateOf(currentUser.photoUrl) }
     var isUploading by remember { mutableStateOf(false) }
+    var isSavingProfile by remember { mutableStateOf(false) }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -81,6 +84,7 @@ fun ProfileScreen(
             scope.launch {
                 try {
                     val bytes = com.example.pingroom.util.MediaCompressor.compressImage(context, uri, maxDimension = 512, quality = 85)
+                    if (bytes.isEmpty()) throw IllegalArgumentException("Could not read the selected image.")
                     var newUrl = ""
                     try {
                         val storageRef = FirebaseStorage.getInstance().reference.child("avatars/${currentUser.uid}.jpg")
@@ -92,15 +96,18 @@ fun ProfileScreen(
                         newUrl = "data:image/jpeg;base64,$base64"
                     }
 
-                    photoUrl = newUrl
                     FirebaseFirestore.getInstance().collection("users").document(currentUser.uid)
                         .update("photoUrl", newUrl).await()
+                    photoUrl = newUrl
+                    authRepository.refreshCurrentUser(currentUser.uid).getOrThrow()
 
                     try {
-                        val req = com.google.firebase.auth.UserProfileChangeRequest.Builder()
-                            .setPhotoUri(Uri.parse(newUrl))
-                            .build()
-                        com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.updateProfile(req)?.await()
+                        if (!newUrl.startsWith("data:", ignoreCase = true)) {
+                            val req = com.google.firebase.auth.UserProfileChangeRequest.Builder()
+                                .setPhotoUri(Uri.parse(newUrl))
+                                .build()
+                            com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.updateProfile(req)?.await()
+                        }
                     } catch (_: Exception) {}
 
                     Toast.makeText(context, "Profile photo updated", Toast.LENGTH_SHORT).show()
@@ -193,12 +200,20 @@ fun ProfileScreen(
             if (photoUrl.isNotBlank()) {
                 Row(
                     modifier = Modifier
-                        .clickable {
+                        .clickable(enabled = !isUploading) {
                             scope.launch {
-                                photoUrl = ""
-                                FirebaseFirestore.getInstance().collection("users").document(currentUser.uid)
-                                    .update("photoUrl", "").await()
-                                Toast.makeText(context, "Photo removed", Toast.LENGTH_SHORT).show()
+                                isUploading = true
+                                try {
+                                    FirebaseFirestore.getInstance().collection("users").document(currentUser.uid)
+                                        .update("photoUrl", "").await()
+                                    photoUrl = ""
+                                    authRepository.refreshCurrentUser(currentUser.uid).getOrThrow()
+                                    Toast.makeText(context, "Photo removed", Toast.LENGTH_SHORT).show()
+                                } catch (error: Exception) {
+                                    Toast.makeText(context, error.message ?: "Could not remove photo", Toast.LENGTH_LONG).show()
+                                } finally {
+                                    isUploading = false
+                                }
                             }
                         }
                         .padding(top = 10.dp),
@@ -293,21 +308,38 @@ fun ProfileScreen(
             Button(
                 onClick = {
                     scope.launch {
-                        FirebaseFirestore.getInstance().collection("users").document(currentUser.uid)
-                            .update(mapOf("name" to name, "about" to about)).await()
-                        Toast.makeText(context, "Profile updated successfully!", Toast.LENGTH_SHORT).show()
+                        isSavingProfile = true
+                        try {
+                            FirebaseFirestore.getInstance().collection("users").document(currentUser.uid)
+                                .update(mapOf("name" to name, "about" to about)).await()
+                            authRepository.refreshCurrentUser(currentUser.uid).getOrThrow()
+                            Toast.makeText(context, "Profile updated successfully!", Toast.LENGTH_SHORT).show()
+                        } catch (error: Exception) {
+                            Toast.makeText(context, error.message ?: "Could not save profile", Toast.LENGTH_LONG).show()
+                        } finally {
+                            isSavingProfile = false
+                        }
                     }
                 },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp),
+                enabled = !isSavingProfile,
                 shape = RoundedCornerShape(24.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary
                 )
             ) {
-                Text(text = "Save Changes", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                if (isSavingProfile) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                }
+                Text(text = if (isSavingProfile) "Saving…" else "Save Changes", fontWeight = FontWeight.Bold, fontSize = 16.sp)
             }
         }
     }

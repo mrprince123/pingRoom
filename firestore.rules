@@ -103,7 +103,8 @@ service cloud.firestore {
 
     // --- Status Stories Collection ---
     match /statuses/{statusId} {
-      allow create, update, delete: if isAuthenticated() && request.resource.data.userUid == request.auth.uid;
+      allow create, update: if isAuthenticated() && request.resource.data.userUid == request.auth.uid;
+      allow delete: if isAuthenticated() && resource.data.userUid == request.auth.uid;
 
       allow read: if isAuthenticated() && (
         resource.data.userUid == request.auth.uid ||

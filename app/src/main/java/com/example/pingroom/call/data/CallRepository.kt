@@ -9,7 +9,6 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
-import java.util.UUID
 
 interface CallRepository {
     fun listenToIncomingCalls(userId: String): Flow<CallSignaling?>
@@ -18,6 +17,7 @@ interface CallRepository {
     fun listenToReceiverCandidates(callId: String): Flow<List<Map<String, Any>>>
 
     suspend fun initiateCall(
+        callId: String,
         callerUid: String,
         callerName: String,
         callerPhotoUrl: String,
@@ -32,6 +32,8 @@ interface CallRepository {
     suspend fun addCandidate(callId: String, isCaller: Boolean, sdpMid: String, sdpMLineIndex: Int, sdp: String)
     suspend fun endCall(callId: String, durationSeconds: Long)
     suspend fun declineCall(callId: String)
+    suspend fun deleteCallHistoryItem(callId: String, userId: String): Result<Unit>
+    suspend fun clearCallHistory(userId: String): Result<Int>
     fun getCallHistory(userId: String): Flow<List<CallSignaling>>
 }
 
@@ -90,6 +92,7 @@ class CallRepositoryImpl(
     }
 
     override suspend fun initiateCall(
+        callId: String,
         callerUid: String,
         callerName: String,
         callerPhotoUrl: String,
@@ -100,7 +103,6 @@ class CallRepositoryImpl(
         offerSdp: String
     ): Result<CallSignaling> {
         return try {
-            val callId = UUID.randomUUID().toString()
             val callSession = CallSignaling(
                 callId = callId,
                 callerUid = callerUid,
@@ -182,6 +184,60 @@ class CallRepositoryImpl(
         } catch (_: Exception) {}
     }
 
+    override suspend fun deleteCallHistoryItem(callId: String, userId: String): Result<Unit> {
+        return try {
+            val callRef = firestore.collection("calls").document(callId)
+            val snapshot = callRef.get().await()
+            val call = snapshot.toObject(CallSignaling::class.java)
+                ?: throw IllegalStateException("Call history item no longer exists")
+            if (userId != call.callerUid && userId != call.receiverUid) {
+                throw SecurityException("You cannot delete this call")
+            }
+            if (!call.isHistoryEntry()) {
+                throw IllegalStateException("An active call cannot be deleted from history")
+            }
+            deleteCallDocument(callRef)
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun clearCallHistory(userId: String): Result<Int> {
+        if (userId.isBlank()) return Result.failure(IllegalArgumentException("User is not signed in"))
+        return try {
+            val callerSnapshot = firestore.collection("calls")
+                .whereEqualTo("callerUid", userId)
+                .get().await()
+            val receiverSnapshot = firestore.collection("calls")
+                .whereEqualTo("receiverUid", userId)
+                .get().await()
+            val historyCalls = (callerSnapshot.documents + receiverSnapshot.documents)
+                .distinctBy { it.id }
+                .filter { it.toObject(CallSignaling::class.java)?.isHistoryEntry() == true }
+
+            historyCalls.forEach { deleteCallDocument(it.reference) }
+            Result.success(historyCalls.size)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun CallSignaling.isHistoryEntry(): Boolean =
+        status in setOf(CallSessionStatus.ENDED, CallSessionStatus.DECLINED)
+
+    private suspend fun deleteCallDocument(callRef: com.google.firebase.firestore.DocumentReference) {
+        for (collectionName in listOf("callerCandidates", "receiverCandidates")) {
+            val candidates = callRef.collection(collectionName).get().await().documents
+            candidates.chunked(450).forEach { chunk ->
+                val batch = firestore.batch()
+                chunk.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
+        }
+        callRef.delete().await()
+    }
+
     override fun getCallHistory(userId: String): Flow<List<CallSignaling>> = callbackFlow {
         if (userId.isBlank()) {
             trySend(emptyList())
@@ -195,21 +251,31 @@ class CallRepositoryImpl(
         fun emitCombined() {
             val combined = (callerCalls + receiverCalls)
                 .distinctBy { it.callId }
-                .filter { it.status in listOf(CallSessionStatus.CONNECTED, CallSessionStatus.ENDED, CallSessionStatus.DECLINED) }
+                .filter { it.status in listOf(CallSessionStatus.ENDED, CallSessionStatus.DECLINED) }
                 .sortedByDescending { it.createdAt }
             trySend(combined)
         }
 
         val reg1 = firestore.collection("calls")
             .whereEqualTo("callerUid", userId)
-            .addSnapshotListener { snapshot, _ ->
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    callerCalls = emptyList()
+                    emitCombined()
+                    return@addSnapshotListener
+                }
                 callerCalls = snapshot?.documents?.mapNotNull { it.toObject(CallSignaling::class.java) } ?: emptyList()
                 emitCombined()
             }
 
         val reg2 = firestore.collection("calls")
             .whereEqualTo("receiverUid", userId)
-            .addSnapshotListener { snapshot, _ ->
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    receiverCalls = emptyList()
+                    emitCombined()
+                    return@addSnapshotListener
+                }
                 receiverCalls = snapshot?.documents?.mapNotNull { it.toObject(CallSignaling::class.java) } ?: emptyList()
                 emitCombined()
             }

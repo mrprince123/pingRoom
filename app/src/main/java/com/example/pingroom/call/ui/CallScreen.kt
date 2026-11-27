@@ -77,13 +77,16 @@ import androidx.core.content.ContextCompat
 import com.example.pingroom.call.data.CallRepository
 import com.example.pingroom.call.data.WebRtcClient
 import com.example.pingroom.call.service.CallService
+import androidx.compose.ui.text.style.TextAlign
 import com.example.pingroom.data.model.CallSessionStatus
 import com.example.pingroom.data.model.CallType
+import com.example.pingroom.ui.components.PingAvatar
 import com.example.pingroom.ui.theme.CallDecline
 import com.example.pingroom.ui.theme.DarkSurfaceContainer
 import com.example.pingroom.ui.theme.DarkSurfaceContainerHigh
 import com.example.pingroom.ui.theme.MonospaceTimerStyle
 import com.example.pingroom.ui.theme.OnCallDecline
+import com.example.pingroom.ui.theme.OnlineBlue
 import com.example.pingroom.ui.theme.OnlineGreen
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -110,7 +113,7 @@ fun CallScreen(
     val coroutineScope = rememberCoroutineScope()
 
     var callDurationSeconds by remember { mutableIntStateOf(0) }
-    var isCallConnected by remember { mutableStateOf(!isCaller) }
+    var isCallConnected by remember { mutableStateOf(false) }
     var callStatusText by remember { mutableStateOf(if (isCaller) "Calling…" else "Connecting…") }
     var showPermissionRationale by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
@@ -151,6 +154,7 @@ fun CallScreen(
     val isMuted by webRtcClient.isMuted.collectAsState()
     val isVideoEnabled by webRtcClient.isVideoEnabled.collectAsState()
     val isSpeakerOn by webRtcClient.isSpeakerOn.collectAsState()
+    val hasRemoteVideo by webRtcClient.hasRemoteVideo.collectAsState()
 
     // Permissions
     val permissionsLauncher = rememberLauncherForActivityResult(
@@ -185,7 +189,13 @@ fun CallScreen(
 
         if (isCaller && targetUid.isNotBlank()) {
             val offer = webRtcClient.createOffer()
+            if (offer == null) {
+                callStatusText = "Could not start call"
+                handleEndCall()
+                return@LaunchedEffect
+            }
             val result = callRepository.initiateCall(
+                callId = callId,
                 callerUid = currentUserId,
                 callerName = currentUserName.ifBlank { "PingRoom User" },
                 callerPhotoUrl = callerPhotoUrl,
@@ -193,7 +203,7 @@ fun CallScreen(
                 receiverName = partnerName,
                 receiverPhotoUrl = receiverPhotoUrl,
                 type = callType,
-                offerSdp = offer?.description ?: "pingroom_offer"
+                offerSdp = offer.description
             )
             if (result.isFailure) {
                 callStatusText = "Call Failed"
@@ -213,7 +223,10 @@ fun CallScreen(
         val answerSdp = session?.answerSdp
         if (isCaller && !answerSdp.isNullOrBlank() && !hasSetRemoteAnswer) {
             hasSetRemoteAnswer = true
-            webRtcClient.setRemoteDescription(answerSdp, SessionDescription.Type.ANSWER)
+            if (!webRtcClient.setRemoteDescription(answerSdp, SessionDescription.Type.ANSWER)) {
+                callStatusText = "Could not connect call"
+                handleEndCall()
+            }
         }
     }
 
@@ -223,9 +236,16 @@ fun CallScreen(
         if (!isCaller && !offerSdp.isNullOrBlank() && !hasAnsweredCall) {
             hasAnsweredCall = true
             webRtcClient.initLocalMedia(callType)
-            webRtcClient.setRemoteDescription(offerSdp, SessionDescription.Type.OFFER)
+            if (!webRtcClient.setRemoteDescription(offerSdp, SessionDescription.Type.OFFER)) {
+                callStatusText = "Could not answer call"
+                handleEndCall()
+                return@LaunchedEffect
+            }
             val answer = webRtcClient.createAnswer()
-            callRepository.answerCall(callId, answer?.description ?: "pingroom_answer")
+            if (answer == null || callRepository.answerCall(callId, answer.description).isFailure) {
+                callStatusText = "Could not answer call"
+                handleEndCall()
+            }
         }
     }
 
@@ -367,6 +387,99 @@ fun CallScreen(
                 },
                 modifier = Modifier.fillMaxSize()
             )
+
+            // When waiting for recipient to answer (Calling / Ringing) or remote video not yet flowing:
+            // Display rich caller overlay with avatar, pulse waves, partner name and connection status
+            if (!isCallConnected || !hasRemoteVideo) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    Color(0xFF002230),
+                                    Color(0xFF00141C),
+                                    Color(0xFF02090D)
+                                )
+                            )
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp)
+                            .padding(bottom = 70.dp)
+                    ) {
+                        // Pulsing avatar circle with waves
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.size(150.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size((110.dp * pulseScale2))
+                                    .clip(CircleShape)
+                                    .background(OnlineBlue.copy(alpha = pulseAlpha2))
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size((95.dp * pulseScale1))
+                                    .clip(CircleShape)
+                                    .background(OnlineBlue.copy(alpha = pulseAlpha1))
+                            )
+                            PingAvatar(
+                                photoUrl = receiverPhotoUrl,
+                                displayName = partnerName,
+                                size = 90.dp
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(20.dp))
+
+                        Text(
+                            text = partnerName,
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(9999.dp))
+                                .background(Color.White.copy(alpha = 0.12f))
+                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isCallConnected) OnlineBlue else Color(0xFFFFB74D))
+                            )
+                            Text(
+                                text = if (isCallConnected) "Connecting video feed…" else if (session?.status == CallSessionStatus.RINGING) "Ringing…" else "Calling…",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Text(
+                            text = if (!isCallConnected) "Waiting for $partnerName to answer…" else "Setting up direct P2P video stream…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.65f),
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
 
             // Draggable / Floating PiP for Self View in Top Right
             Box(

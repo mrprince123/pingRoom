@@ -91,7 +91,7 @@ fun PingRoomTheme(
     content: @Composable () -> Unit
 ) {
     val systemInDark = isSystemInDarkTheme()
-    var isDarkState by remember { mutableStateOf(forceDark ?: systemInDark) }
+    var isDarkState by remember { mutableStateOf(forceDark ?: true) }
 
     val isDark = forceDark ?: isDarkState
     val themeController = remember(isDark) {
