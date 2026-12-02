@@ -13,7 +13,20 @@
           "package_name": "com.example.pingroom"
         }
       },
-      "oauth_client": [],
+      "oauth_client": [
+        {
+          "client_id": "586513573188-010gn7pigen5544ek18b3or653tlvmda.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.pingroom",
+            "certificate_hash": "81329850981a19787d75841344a7ea8c8d7408de"
+          }
+        },
+        {
+          "client_id": "586513573188-mjothufimelimt6711jfgq3vg1r6736v.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
       "api_key": [
         {
           "current_key": "AIzaSyCaC7xsolZJcpdbOsk-EyD13klzdyUlXo8"
@@ -21,7 +34,12 @@
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": []
+          "other_platform_oauth_client": [
+            {
+              "client_id": "586513573188-mjothufimelimt6711jfgq3vg1r6736v.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
         }
       }
     }

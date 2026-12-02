@@ -85,6 +85,12 @@ fun SettingsScreen(
     onNavigateBack: () -> Unit,
     onOpenProfile: () -> Unit,
     onLoggedOut: () -> Unit,
+    onOpenCallSettings: () -> Unit = {},
+    onOpenGestureReactions: () -> Unit = {},
+    onOpenPrivacySecurity: () -> Unit = {},
+    onOpenAppearance: () -> Unit = {},
+    onOpenCircles: () -> Unit = {},
+    onOpenStarredMessages: () -> Unit = {},
     onChatsTabClick: () -> Unit = onNavigateBack,
     onCallsTabClick: () -> Unit = {},
     onStatusTabClick: () -> Unit = {}
@@ -94,6 +100,7 @@ fun SettingsScreen(
     val themeController = LocalThemeController.current
 
     var showLogoutDialog by remember { mutableStateOf(false) }
+    var showAccountDialog by remember { mutableStateOf(false) }
     var showDeleteAccountDialog by remember { mutableStateOf(false) }
     var showQrDialog by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
@@ -344,7 +351,7 @@ fun SettingsScreen(
                             icon = Icons.Default.ManageAccounts,
                             title = "Account",
                             subtitle = "Email, change password, delete account",
-                            onClick = { showDeleteAccountDialog = true }
+                            onClick = { showAccountDialog = true }
                         )
 
                         HorizontalDivider(
@@ -355,13 +362,9 @@ fun SettingsScreen(
 
                         StitchSettingRow(
                             icon = Icons.Default.Lock,
-                            title = "Privacy",
-                            subtitle = "Last seen, read receipts, blocked users",
-                            onClick = {
-                                readReceiptsEnabled = !readReceiptsEnabled
-                                savePreferences(readReceipts = readReceiptsEnabled)
-                                Toast.makeText(context, "Read receipts: $readReceiptsEnabled", Toast.LENGTH_SHORT).show()
-                            }
+                            title = "Privacy & Security",
+                            subtitle = "App lock, screenshots, last seen, hidden PIN",
+                            onClick = onOpenPrivacySecurity
                         )
 
                         HorizontalDivider(
@@ -372,11 +375,9 @@ fun SettingsScreen(
 
                         StitchSettingRow(
                             icon = Icons.Default.Notifications,
-                            title = "Notifications",
-                            subtitle = "Messages, calls, status, tones",
-                            onClick = {
-                                Toast.makeText(context, "Notifications enabled", Toast.LENGTH_SHORT).show()
-                            }
+                            title = "Circles & Starred",
+                            subtitle = "Friend circles & starred messages",
+                            onClick = onOpenCircles
                         )
                     }
                 }
@@ -402,11 +403,8 @@ fun SettingsScreen(
                         StitchSettingRow(
                             icon = Icons.Default.Videocam,
                             title = "Call settings",
-                            subtitle = "HD 1080p video, low-data mode",
-                            onClick = {
-                                lowDataUsage = !lowDataUsage
-                                Toast.makeText(context, "Low-data mode: $lowDataUsage", Toast.LENGTH_SHORT).show()
-                            }
+                            subtitle = "1080p/4K presets, audio routing, ringtone, PiP",
+                            onClick = onOpenCallSettings
                         )
 
                         HorizontalDivider(
@@ -417,9 +415,9 @@ fun SettingsScreen(
 
                         StitchSettingRow(
                             icon = Icons.Default.Chat,
-                            title = "Chats",
-                            subtitle = "Wallpaper, media download, backup",
-                            onClick = { showWallpaperDialog = true }
+                            title = "Gesture reactions",
+                            subtitle = "Camera hand gestures & reaction animations",
+                            onClick = onOpenGestureReactions
                         )
 
                         HorizontalDivider(
@@ -428,53 +426,25 @@ fun SettingsScreen(
                             thickness = 0.5.dp
                         )
 
-                        // Appearance row with switch
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { themeController.toggleTheme() }
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.secondaryContainer),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Palette,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
+                        StitchSettingRow(
+                            icon = Icons.Default.Palette,
+                            title = "Themes & Chat Look",
+                            subtitle = "Presets, bubble gradients, fonts & look codes",
+                            onClick = onOpenAppearance
+                        )
 
-                            Spacer(modifier = Modifier.width(14.dp))
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 56.dp),
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
+                            thickness = 0.5.dp
+                        )
 
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Appearance",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = if (themeController.isDark) "Dark theme enabled" else "Light theme enabled",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-
-                            Switch(
-                                checked = themeController.isDark,
-                                onCheckedChange = { themeController.toggleTheme() },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                                    checkedTrackColor = MaterialTheme.colorScheme.primary
-                                )
-                            )
-                        }
+                        StitchSettingRow(
+                            icon = Icons.Default.Help,
+                            title = "Starred messages",
+                            subtitle = "All messages you saved across chats",
+                            onClick = onOpenStarredMessages
+                        )
                     }
                 }
             }
@@ -578,6 +548,56 @@ fun SettingsScreen(
                 dismissButton = {
                     TextButton(onClick = { showLogoutDialog = false }) {
                         Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                },
+                containerColor = MaterialTheme.colorScheme.surfaceVariant
+            )
+        }
+
+        if (showAccountDialog) {
+            AlertDialog(
+                onDismissRequest = { showAccountDialog = false },
+                title = { Text("Account", color = MaterialTheme.colorScheme.onSurface) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Email: ${currentUser.email.ifBlank { "Not set" }}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "Send a password reset link to your email, or permanently delete your account.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showAccountDialog = false
+                        if (currentUser.email.isNotBlank()) {
+                            scope.launch {
+                                authRepository.sendPasswordReset(currentUser.email)
+                                    .onSuccess {
+                                        Toast.makeText(context, "Password reset email sent to ${currentUser.email}", Toast.LENGTH_LONG).show()
+                                    }
+                                    .onFailure {
+                                        Toast.makeText(context, it.localizedMessage ?: "Failed to send reset link", Toast.LENGTH_SHORT).show()
+                                    }
+                            }
+                        } else {
+                            Toast.makeText(context, "No email linked to this account", Toast.LENGTH_SHORT).show()
+                        }
+                    }) {
+                        Text("Reset Password", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        showAccountDialog = false
+                        showDeleteAccountDialog = true
+                    }) {
+                        Text("Delete Account", color = MaterialTheme.colorScheme.error)
                     }
                 },
                 containerColor = MaterialTheme.colorScheme.surfaceVariant

@@ -111,5 +111,13 @@ service cloud.firestore {
         resource.data.privacy == 'ALL_CONTACTS'
       );
     }
+
+    // --- Friend Circles Collection ---
+    match /circles/{circleId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && request.resource.data.creatorUid == request.auth.uid;
+      allow update: if isAuthenticated();
+      allow delete: if isAuthenticated() && resource.data.creatorUid == request.auth.uid;
+    }
   }
 }

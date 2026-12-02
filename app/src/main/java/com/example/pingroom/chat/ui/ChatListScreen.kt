@@ -1,9 +1,11 @@
 package com.example.pingroom.chat.ui
 
 import android.widget.Toast
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,13 +34,15 @@ import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.GroupAdd
+import androidx.compose.material.icons.filled.MarkChatUnread
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PersonSearch
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.VisibilityOff
 import com.example.pingroom.data.model.CallType
 import com.example.pingroom.friends.ui.QrScannerDialog
 import com.example.pingroom.profile.ui.UserProfileDetailDialog
@@ -108,13 +112,26 @@ fun ChatListScreen(
     onOpenSettings: () -> Unit,
     onStatusTabClick: () -> Unit,
     onCallsTabClick: () -> Unit,
-    onOpenProfile: () -> Unit = onOpenSettings
+    onOpenProfile: () -> Unit = onOpenSettings,
+    onOpenStarredMessages: () -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val appPrefs = remember { com.example.pingroom.settings.data.AppPreferencesStore.get(context) }
+    val securityState by appPrefs.security.collectAsState()
+    val drafts by appPrefs.drafts.collectAsState()
+    val allChats by viewModel.allChats.collectAsState()
     val chats by viewModel.filteredChats.collectAsState()
     val isLoadingChats by viewModel.isLoadingChats.collectAsState()
     val searchQuery by viewModel.searchQuery.collectAsState()
     val themeController = LocalThemeController.current
     val scope = rememberCoroutineScope()
+
+    val hiddenChats = remember(allChats, viewModel.currentUserId) {
+        allChats.filter { it.hiddenBy.contains(viewModel.currentUserId) }
+    }
+    val archivedChats = remember(allChats, viewModel.currentUserId) {
+        allChats.filter { it.archivedBy.contains(viewModel.currentUserId) && !it.hiddenBy.contains(viewModel.currentUserId) }
+    }
 
     val totalUnreadCount = chats.sumOf { it.unreadCounts[viewModel.currentUserId] ?: 0 }
 
@@ -122,6 +139,12 @@ fun ChatListScreen(
     var showQrScanner by remember { mutableStateOf(false) }
     var inspectedUser by remember { mutableStateOf<User?>(null) }
     var isRefreshing by remember { mutableStateOf(false) }
+    var showHiddenPinDialog by remember { mutableStateOf(false) }
+    var showHiddenChatsDialog by remember { mutableStateOf(false) }
+    var showArchivedDialog by remember { mutableStateOf(false) }
+    var showMuteOptionsDialog by remember { mutableStateOf<Chat?>(null) }
+    var pendingHideChatId by remember { mutableStateOf<String?>(null) }
+    var pinInput by remember { mutableStateOf("") }
 
     if (showQrScanner) {
         QrScannerDialog(
@@ -202,12 +225,39 @@ fun ChatListScreen(
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
+                        IconButton(
+                            onClick = onOpenStarredMessages,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Star,
+                                contentDescription = "Starred messages",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        if (hiddenChats.isNotEmpty()) {
+                            IconButton(
+                                onClick = {
+                                    pinInput = ""
+                                    showHiddenPinDialog = true
+                                },
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.VisibilityOff,
+                                    contentDescription = "Hidden chats",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+
                         // QR Scanner Button (Requirement 9)
                         IconButton(
                             onClick = { showQrScanner = true },
-                            modifier = Modifier.size(44.dp)
+                            modifier = Modifier.size(40.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.QrCodeScanner,
@@ -219,7 +269,7 @@ fun ChatListScreen(
                         // Dark / Light Theme Toggle
                         IconButton(
                             onClick = { themeController.toggleTheme() },
-                            modifier = Modifier.size(44.dp)
+                            modifier = Modifier.size(40.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Contrast,
@@ -446,6 +496,27 @@ fun ChatListScreen(
                 }
             }
 
+            if (archivedChats.isNotEmpty()) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f))
+                            .clickable { showArchivedDialog = true }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Icon(Icons.Default.Archive, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            Text("Archived", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        }
+                        Text("${archivedChats.size}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+
             // Conversation List: Real chats
             if (chats.isNotEmpty()) {
                 items(chats, key = { it.id }) { chat ->
@@ -454,6 +525,7 @@ fun ChatListScreen(
                     M3ConversationCard(
                         chat = chat,
                         currentUserId = viewModel.currentUserId,
+                        draftText = drafts[chat.id],
                         onClick = { onChatClick(chat) },
                         onLongClick = { selectedChatForActions = chat },
                         onAvatarClick = {
@@ -532,6 +604,8 @@ fun ChatListScreen(
                     val isPinned = targetChat.pinnedBy.contains(viewModel.currentUserId)
                     val isMuted = targetChat.mutedBy.contains(viewModel.currentUserId)
                     val isArchived = targetChat.archivedBy.contains(viewModel.currentUserId)
+                    val isHidden = targetChat.hiddenBy.contains(viewModel.currentUserId)
+                    val isMarkedUnread = targetChat.markedUnreadBy.contains(viewModel.currentUserId)
 
                     Row(
                         modifier = Modifier
@@ -554,15 +628,36 @@ fun ChatListScreen(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .clickable {
-                                viewModel.toggleMute(targetChat.id)
-                                selectedChatForActions = null
+                                if (isMuted) {
+                                    viewModel.muteChatFor(targetChat.id, null)
+                                    selectedChatForActions = null
+                                } else {
+                                    showMuteOptionsDialog = targetChat
+                                    selectedChatForActions = null
+                                }
                             }
                             .padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         Icon(imageVector = Icons.Default.NotificationsOff, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text(text = if (isMuted) "Unmute Notifications" else "Mute Notifications", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+                        Text(text = if (isMuted) "Unmute Notifications" else "Mute Notifications…", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                viewModel.toggleMarkUnread(targetChat.id)
+                                selectedChatForActions = null
+                            }
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Icon(imageVector = Icons.Default.MarkChatUnread, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text(text = if (isMarkedUnread) "Mark as read" else "Mark as unread", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
                     }
 
                     Row(
@@ -580,8 +675,176 @@ fun ChatListScreen(
                         Icon(imageVector = Icons.Default.Archive, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Text(text = if (isArchived) "Unarchive Chat" else "Archive Chat", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
                     }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                selectedChatForActions = null
+                                if (isHidden) {
+                                    viewModel.toggleHideChat(targetChat.id)
+                                } else if (securityState.hiddenChatsPin.length >= 4) {
+                                    viewModel.toggleHideChat(targetChat.id)
+                                    Toast.makeText(context, "Chat hidden · opens with your PIN", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    pendingHideChatId = targetChat.id
+                                    pinInput = ""
+                                    showHiddenPinDialog = true
+                                }
+                            }
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Icon(imageVector = Icons.Default.VisibilityOff, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text(text = if (isHidden) "Unhide Chat" else "Hide Chat (PIN)", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+                    }
                 }
             }
+        }
+
+        // Mute Duration Picker
+        showMuteOptionsDialog?.let { muteChat ->
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { showMuteOptionsDialog = null },
+                title = { Text("Mute notifications") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("For 8 hours" to 8 * 3600_000L, "For 1 week" to 7 * 86400_000L, "Mute always" to -1L).forEach { (label, ms) ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        viewModel.muteChatFor(muteChat.id, ms)
+                                        showMuteOptionsDialog = null
+                                    }
+                                    .padding(10.dp)
+                            ) {
+                                Text(label, style = MaterialTheme.typography.bodyLarge)
+                            }
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = { androidx.compose.material3.TextButton(onClick = { showMuteOptionsDialog = null }) { Text("Cancel") } }
+            )
+        }
+
+        // Hidden Chats PIN Entry / Setup Dialog
+        if (showHiddenPinDialog) {
+            val isSettingPin = securityState.hiddenChatsPin.length < 4
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = {
+                    showHiddenPinDialog = false
+                    pendingHideChatId = null
+                },
+                title = { Text(if (isSettingPin) "Set Hidden Chats PIN" else "Enter your PIN") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            if (isSettingPin) "This PIN opens your hidden chats. Choose 4 to 6 digits you will remember."
+                            else "Enter your PIN to view hidden chats."
+                        )
+                        OutlinedTextField(
+                            value = pinInput,
+                            onValueChange = { if (it.length <= 6 && it.all { ch -> ch.isDigit() }) pinInput = it },
+                            placeholder = { Text("4-6 digits") },
+                            singleLine = true
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        enabled = pinInput.length in 4..6,
+                        onClick = {
+                            if (isSettingPin) {
+                                appPrefs.updateSecurity { it.copy(hiddenChatsPin = pinInput) }
+                                pendingHideChatId?.let { viewModel.toggleHideChat(it) }
+                                pendingHideChatId = null
+                                showHiddenPinDialog = false
+                                Toast.makeText(context, "PIN saved · chat hidden", Toast.LENGTH_SHORT).show()
+                            } else if (pinInput == securityState.hiddenChatsPin) {
+                                showHiddenPinDialog = false
+                                showHiddenChatsDialog = true
+                            } else {
+                                Toast.makeText(context, "That PIN isn't right.", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    ) { Text(if (isSettingPin) "Save PIN" else "Unlock") }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(onClick = {
+                        showHiddenPinDialog = false
+                        pendingHideChatId = null
+                    }) { Text("Cancel") }
+                }
+            )
+        }
+
+        if (showHiddenChatsDialog) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { showHiddenChatsDialog = false },
+                title = { Text("Hidden Chats") },
+                text = {
+                    LazyColumn(modifier = Modifier.height(240.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(hiddenChats, key = { it.id }) { hc ->
+                            val oUid = hc.participants.firstOrNull { it != viewModel.currentUserId }.orEmpty()
+                            val name = if (hc.isGroup) hc.groupName ?: "Group" else hc.participantNames[oUid] ?: "Chat"
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        showHiddenChatsDialog = false
+                                        onChatClick(hc)
+                                    }
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(name, style = MaterialTheme.typography.titleSmall)
+                                androidx.compose.material3.TextButton(onClick = { viewModel.toggleHideChat(hc.id) }) {
+                                    Text("Unhide")
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = { androidx.compose.material3.TextButton(onClick = { showHiddenChatsDialog = false }) { Text("Close") } }
+            )
+        }
+
+        if (showArchivedDialog) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { showArchivedDialog = false },
+                title = { Text("Archived Chats") },
+                text = {
+                    LazyColumn(modifier = Modifier.height(240.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(archivedChats, key = { it.id }) { ac ->
+                            val oUid = ac.participants.firstOrNull { it != viewModel.currentUserId }.orEmpty()
+                            val name = if (ac.isGroup) ac.groupName ?: "Group" else ac.participantNames[oUid] ?: "Chat"
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        showArchivedDialog = false
+                                        onChatClick(ac)
+                                    }
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(name, style = MaterialTheme.typography.titleSmall)
+                                androidx.compose.material3.TextButton(onClick = { viewModel.toggleArchive(ac.id) }) {
+                                    Text("Unarchive")
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = { androidx.compose.material3.TextButton(onClick = { showArchivedDialog = false }) { Text("Close") } }
+            )
         }
     }
 }
@@ -643,10 +906,12 @@ fun OnlineContactsRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun M3ConversationCard(
     chat: Chat,
     currentUserId: String,
+    draftText: String? = null,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onAvatarClick: () -> Unit = {}
@@ -660,7 +925,10 @@ fun M3ConversationCard(
     }
 
     val unreadCount = chat.unreadCounts[currentUserId] ?: 0
-    val hasUnread = unreadCount > 0
+    val isMarkedUnread = chat.markedUnreadBy.contains(currentUserId)
+    val hasUnread = unreadCount > 0 || isMarkedUnread
+    val isPinned = chat.pinnedBy.contains(currentUserId)
+    val isMuted = chat.mutedBy.contains(currentUserId)
 
     Box(
         modifier = Modifier
@@ -673,7 +941,7 @@ fun M3ConversationCard(
                     MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)
                 }
             )
-            .clickable(onClick = onClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(14.dp)
     ) {
         Row(
@@ -740,28 +1008,44 @@ fun M3ConversationCard(
                             )
                         }
                         Text(
-                            text = if (lastMsgContent.isNotBlank()) lastMsgContent else "No messages yet",
+                            text = when {
+                                !draftText.isNullOrBlank() -> "Draft: $draftText"
+                                lastMsgContent.isNotBlank() -> lastMsgContent
+                                else -> "No messages yet"
+                            },
                             style = MaterialTheme.typography.bodyMedium,
-                            color = if (hasUnread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = when {
+                                !draftText.isNullOrBlank() -> MaterialTheme.colorScheme.error
+                                hasUnread -> MaterialTheme.colorScheme.onSurface
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
 
-                    // Numeric pill badge
-                    if (hasUnread) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(9999.dp))
-                                .background(MaterialTheme.colorScheme.primary)
-                                .padding(horizontal = 7.dp, vertical = 2.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = unreadCount.toString(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimary
-                            )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (isMuted) {
+                            Icon(Icons.Default.NotificationsOff, contentDescription = "Muted", tint = MaterialTheme.colorScheme.outline, modifier = Modifier.size(14.dp))
+                        }
+                        if (isPinned) {
+                            Icon(Icons.Default.PushPin, contentDescription = "Pinned", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
+                        }
+                        // Numeric pill badge
+                        if (hasUnread) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(9999.dp))
+                                    .background(MaterialTheme.colorScheme.primary)
+                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (unreadCount > 0) unreadCount.toString() else " ",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            }
                         }
                     }
                 }

@@ -2,6 +2,7 @@ package com.example.pingroom.chat.data
 
 import android.content.Context
 import android.net.Uri
+import com.example.pingroom.data.model.CallType
 import com.example.pingroom.data.model.Chat
 import com.example.pingroom.data.model.LastMessagePreview
 import com.example.pingroom.data.model.Message
@@ -18,6 +19,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
+import java.io.File
 import java.util.UUID
 
 class ChatRepositoryImpl(
@@ -149,7 +151,8 @@ class ChatRepositoryImpl(
         senderName: String,
         text: String,
         replyToId: String?,
-        replyToSnippet: String?
+        replyToSnippet: String?,
+        forwarded: Boolean
     ): Result<Message> {
         return try {
             val chatRef = firestore.collection("chats").document(chatId)
@@ -175,33 +178,40 @@ class ChatRepositoryImpl(
                 expiresAt = expiresAt,
                 status = MessageStatus.SENT,
                 replyToMessageId = replyToId,
-                replyToSnippet = replyToSnippet
+                replyToSnippet = replyToSnippet,
+                forwarded = forwarded
             )
 
             chatRef.collection("messages").document(messageId).set(message).await()
-
-            // Update chat last message preview
-            chatRef.set(
-                mapOf(
-                    "id" to chatId,
-                    "lastMessage" to LastMessagePreview(
-                        id = messageId,
-                        senderId = senderId,
-                        senderName = senderName,
-                        content = text,
-                        type = "TEXT",
-                        timestamp = message.timestamp,
-                        status = "SENT"
-                    ),
-                    "updatedAt" to message.timestamp
-                ),
-                SetOptions.merge()
-            ).await()
-
+            updateLastMessagePreview(chatRef, chatId, message, text)
             Result.success(message)
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    private suspend fun updateLastMessagePreview(
+        chatRef: com.google.firebase.firestore.DocumentReference,
+        chatId: String,
+        message: Message,
+        previewText: String
+    ) {
+        chatRef.set(
+            mapOf(
+                "id" to chatId,
+                "lastMessage" to LastMessagePreview(
+                    id = message.id,
+                    senderId = message.senderId,
+                    senderName = message.senderName,
+                    content = previewText,
+                    type = message.type.name,
+                    timestamp = message.timestamp,
+                    status = "SENT"
+                ),
+                "updatedAt" to message.timestamp
+            ),
+            SetOptions.merge()
+        ).await()
     }
 
     override suspend fun sendMediaMessage(
@@ -212,7 +222,8 @@ class ChatRepositoryImpl(
         type: MessageType,
         context: Context,
         replyToId: String?,
-        replyToSnippet: String?
+        replyToSnippet: String?,
+        viewOnce: Boolean
     ): Result<Message> {
         return try {
             // Validate media size strictly under 5MB
@@ -225,7 +236,6 @@ class ChatRepositoryImpl(
             val storagePath = "chats/$chatId/${type.name.lowercase()}/$fileId"
             val fileRef = storage.reference.child(storagePath)
 
-            // High compression to strictly respect Spark Plan free storage quotas and 5MB cap
             val downloadUrl: String = if (type == MessageType.IMAGE) {
                 val compressedBytes = MediaCompressor.compressImage(context, mediaUri, maxDimension = 960, quality = 75)
                 if (compressedBytes.size > MediaCompressor.MAX_MEDIA_SIZE_BYTES) {
@@ -235,7 +245,6 @@ class ChatRepositoryImpl(
                     fileRef.putBytes(compressedBytes).await()
                     fileRef.downloadUrl.await().toString()
                 } catch (_: Exception) {
-                    // Fallback for storage errors or missing bucket in free tier: embed compressed Base64 data URI
                     val base64 = android.util.Base64.encodeToString(compressedBytes, android.util.Base64.NO_WRAP)
                     "data:image/jpeg;base64,$base64"
                 }
@@ -271,41 +280,312 @@ class ChatRepositoryImpl(
                 senderName = senderName,
                 type = type,
                 content = downloadUrl,
+                mediaSize = rawFileSize,
                 timestamp = now,
                 expiresAt = expiresAt,
                 status = MessageStatus.SENT,
                 replyToMessageId = replyToId,
-                replyToSnippet = replyToSnippet
+                replyToSnippet = replyToSnippet,
+                viewOnce = viewOnce
             )
 
             chatRef.collection("messages").document(messageId).set(message).await()
 
             val previewText = when (type) {
-                MessageType.IMAGE -> "📷 Photo"
+                MessageType.IMAGE -> if (viewOnce) "📷 View once photo" else "📷 Photo"
                 MessageType.VIDEO -> "📹 Video"
                 MessageType.AUDIO -> "🎤 Voice Note"
                 MessageType.DOCUMENT -> "📄 Document"
                 else -> "Attachment"
             }
 
-            chatRef.set(
-                mapOf(
-                    "id" to chatId,
-                    "lastMessage" to LastMessagePreview(
-                        id = messageId,
-                        senderId = senderId,
-                        senderName = senderName,
-                        content = previewText,
-                        type = type.name,
-                        timestamp = message.timestamp,
-                        status = "SENT"
-                    ),
-                    "updatedAt" to message.timestamp
-                ),
-                SetOptions.merge()
-            ).await()
-
+            updateLastMessagePreview(chatRef, chatId, message, previewText)
             Result.success(message)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun sendVoiceMessage(
+        chatId: String,
+        senderId: String,
+        senderName: String,
+        audioFile: File,
+        durationSec: Int,
+        replyToId: String?,
+        replyToSnippet: String?
+    ): Result<Message> {
+        return try {
+            val bytes = audioFile.readBytes()
+            if (bytes.size > MediaCompressor.MAX_MEDIA_SIZE_BYTES) {
+                return Result.failure(Exception("Voice message exceeds 5MB limit"))
+            }
+            val fileId = UUID.randomUUID().toString()
+            val fileRef = storage.reference.child("chats/$chatId/audio/$fileId.m4a")
+            val contentUrl = try {
+                fileRef.putBytes(bytes).await()
+                fileRef.downloadUrl.await().toString()
+            } catch (_: Exception) {
+                val base64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                "data:audio/mp4;base64,$base64"
+            }
+
+            val chatRef = firestore.collection("chats").document(chatId)
+            val now = System.currentTimeMillis()
+            val expiring = chatRef.get().await().getLong("disappearingDuration")
+            val messageId = UUID.randomUUID().toString()
+            val msg = Message(
+                id = messageId,
+                chatId = chatId,
+                senderId = senderId,
+                senderName = senderName,
+                type = MessageType.AUDIO,
+                content = contentUrl,
+                mediaSize = bytes.size.toLong(),
+                mediaDurationSec = durationSec,
+                timestamp = now,
+                expiresAt = if (expiring != null && expiring > 0) now + expiring else null,
+                replyToMessageId = replyToId,
+                replyToSnippet = replyToSnippet
+            )
+            chatRef.collection("messages").document(messageId).set(msg).await()
+            updateLastMessagePreview(chatRef, chatId, msg, "🎤 Voice message (${durationSec}s)")
+            Result.success(msg)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun sendPollMessage(
+        chatId: String,
+        senderId: String,
+        senderName: String,
+        question: String,
+        options: List<String>,
+        multiSelect: Boolean
+    ): Result<Message> {
+        return try {
+            val chatRef = firestore.collection("chats").document(chatId)
+            val now = System.currentTimeMillis()
+            val messageId = UUID.randomUUID().toString()
+            val msg = Message(
+                id = messageId,
+                chatId = chatId,
+                senderId = senderId,
+                senderName = senderName,
+                type = MessageType.POLL,
+                content = question,
+                timestamp = now,
+                pollQuestion = question,
+                pollOptions = options,
+                pollMultiSelect = multiSelect,
+                pollVotes = emptyMap()
+            )
+            chatRef.collection("messages").document(messageId).set(msg).await()
+            updateLastMessagePreview(chatRef, chatId, msg, "📊 Poll: $question")
+            Result.success(msg)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun votePoll(
+        chatId: String,
+        messageId: String,
+        optionIndex: Int,
+        userId: String,
+        multiSelect: Boolean
+    ): Result<Unit> {
+        return try {
+            val msgRef = firestore.collection("chats").document(chatId).collection("messages").document(messageId)
+            firestore.runTransaction { tx ->
+                val snap = tx.get(msgRef)
+                val msg = snap.toObject(Message::class.java) ?: return@runTransaction
+                val updated = msg.pollVotes.mapValues { it.value.toMutableList() }.toMutableMap()
+                val key = optionIndex.toString()
+                val currentList = updated.getOrPut(key) { mutableListOf() }
+                if (currentList.contains(userId)) {
+                    currentList.remove(userId)
+                } else {
+                    if (!multiSelect) {
+                        updated.values.forEach { it.remove(userId) }
+                    }
+                    currentList.add(userId)
+                }
+                tx.update(msgRef, "pollVotes", updated)
+            }.await()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun sendLocationMessage(
+        chatId: String,
+        senderId: String,
+        senderName: String,
+        lat: Double,
+        lng: Double,
+        label: String
+    ): Result<Message> {
+        return try {
+            val chatRef = firestore.collection("chats").document(chatId)
+            val now = System.currentTimeMillis()
+            val messageId = UUID.randomUUID().toString()
+            val msg = Message(
+                id = messageId,
+                chatId = chatId,
+                senderId = senderId,
+                senderName = senderName,
+                type = MessageType.LOCATION,
+                content = label.ifBlank { String.format("%.5f, %.5f", lat, lng) },
+                timestamp = now,
+                locationLat = lat,
+                locationLng = lng,
+                locationLabel = label
+            )
+            chatRef.collection("messages").document(messageId).set(msg).await()
+            updateLastMessagePreview(chatRef, chatId, msg, "📍 Location")
+            Result.success(msg)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun sendCallLogMessage(
+        chatId: String,
+        senderId: String,
+        senderName: String,
+        callType: CallType,
+        durationSec: Long,
+        callResult: String
+    ): Result<Message> {
+        return try {
+            val chatRef = firestore.collection("chats").document(chatId)
+            val now = System.currentTimeMillis()
+            val messageId = UUID.randomUUID().toString()
+            val label = buildString {
+                append(if (callType == CallType.VIDEO) "Video call" else "Voice call")
+                append(" · ")
+                append(callResult)
+                if (durationSec > 0) append(" (${durationSec / 60}:${String.format("%02d", durationSec % 60)})")
+            }
+            val msg = Message(
+                id = messageId,
+                chatId = chatId,
+                senderId = senderId,
+                senderName = senderName,
+                type = MessageType.CALL_LOG,
+                content = label,
+                timestamp = now,
+                callType = callType.name,
+                callDurationSec = durationSec,
+                callResult = callResult
+            )
+            chatRef.collection("messages").document(messageId).set(msg).await()
+            updateLastMessagePreview(chatRef, chatId, msg, "📞 $label")
+            Result.success(msg)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun markViewOnceOpened(chatId: String, messageId: String, userId: String) {
+        try {
+            val msgRef = firestore.collection("chats").document(chatId).collection("messages").document(messageId)
+            msgRef.update("viewedBy", FieldValue.arrayUnion(userId)).await()
+        } catch (_: Exception) {}
+    }
+
+    override suspend fun editMessage(chatId: String, messageId: String, senderId: String, newText: String): Result<Unit> {
+        return try {
+            val msgRef = firestore.collection("chats").document(chatId).collection("messages").document(messageId)
+            val msg = msgRef.get().await().toObject(Message::class.java)
+                ?: return Result.failure(Exception("Message not found"))
+            if (msg.senderId != senderId) {
+                return Result.failure(Exception("You can only edit your own messages"))
+            }
+            if (System.currentTimeMillis() - msg.timestamp > 15 * 60_000L) {
+                return Result.failure(Exception("You can only edit a message for 15 minutes"))
+            }
+            msgRef.update(
+                mapOf(
+                    "content" to newText,
+                    "editedAt" to System.currentTimeMillis()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun togglePinMessage(chatId: String, messageId: String): Result<Unit> {
+        return try {
+            val chatRef = firestore.collection("chats").document(chatId)
+            val msgRef = chatRef.collection("messages").document(messageId)
+            val chat = chatRef.get().await().toObject(Chat::class.java)
+                ?: return Result.failure(Exception("Chat not found"))
+            val currentPins = chat.pinnedMessageIds.toMutableList()
+            val willPin = !currentPins.contains(messageId)
+            if (willPin && currentPins.size >= 3) {
+                return Result.failure(Exception("You can pin up to 3 messages"))
+            }
+            if (willPin) {
+                currentPins.add(messageId)
+            } else {
+                currentPins.remove(messageId)
+            }
+            chatRef.update("pinnedMessageIds", currentPins).await()
+            msgRef.update("pinned", willPin).await()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun toggleStarMessage(chatId: String, messageId: String, userId: String) {
+        try {
+            val msgRef = firestore.collection("chats").document(chatId).collection("messages").document(messageId)
+            val msg = msgRef.get().await().toObject(Message::class.java) ?: return
+            if (msg.starredBy.contains(userId)) {
+                msgRef.update("starredBy", FieldValue.arrayRemove(userId)).await()
+            } else {
+                msgRef.update("starredBy", FieldValue.arrayUnion(userId)).await()
+            }
+        } catch (_: Exception) {}
+    }
+
+    override suspend fun forwardMessage(targetChatId: String, senderId: String, senderName: String, source: Message): Result<Message> {
+        return try {
+            val chatRef = firestore.collection("chats").document(targetChatId)
+            val now = System.currentTimeMillis()
+            val messageId = UUID.randomUUID().toString()
+            val fwd = source.copy(
+                id = messageId,
+                chatId = targetChatId,
+                senderId = senderId,
+                senderName = senderName,
+                timestamp = now,
+                status = MessageStatus.SENT,
+                forwarded = true,
+                replyToMessageId = null,
+                replyToSnippet = null,
+                reactions = emptyMap(),
+                editedAt = null,
+                pinned = false,
+                starredBy = emptyList()
+            )
+            chatRef.collection("messages").document(messageId).set(fwd).await()
+            val preview = when (source.type) {
+                MessageType.IMAGE -> "📷 Photo"
+                MessageType.AUDIO -> "🎤 Voice Note"
+                MessageType.LOCATION -> "📍 Location"
+                MessageType.POLL -> "📊 Poll"
+                else -> source.content
+            }
+            updateLastMessagePreview(chatRef, targetChatId, fwd, preview)
+            Result.success(fwd)
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -437,8 +717,56 @@ class ChatRepositoryImpl(
         toggleFieldArray(chatId, "mutedBy", userId)
     }
 
+    override suspend fun muteChatFor(chatId: String, userId: String, durationMs: Long?) {
+        try {
+            val chatRef = firestore.collection("chats").document(chatId)
+            if (durationMs == null) {
+                chatRef.update(
+                    mapOf(
+                        "mutedBy" to FieldValue.arrayRemove(userId),
+                        "mutedUntil.$userId" to FieldValue.delete()
+                    )
+                ).await()
+            } else {
+                val until = if (durationMs < 0L) Long.MAX_VALUE else System.currentTimeMillis() + durationMs
+                chatRef.update(
+                    mapOf(
+                        "mutedBy" to FieldValue.arrayUnion(userId),
+                        "mutedUntil.$userId" to until
+                    )
+                ).await()
+            }
+        } catch (_: Exception) {}
+    }
+
     override suspend fun toggleArchiveChat(chatId: String, userId: String) {
         toggleFieldArray(chatId, "archivedBy", userId)
+    }
+
+    override suspend fun toggleHideChat(chatId: String, userId: String) {
+        toggleFieldArray(chatId, "hiddenBy", userId)
+    }
+
+    override suspend fun toggleMarkUnread(chatId: String, userId: String) {
+        toggleFieldArray(chatId, "markedUnreadBy", userId)
+    }
+
+    override suspend fun clearChatForMe(chatId: String, userId: String): Result<Int> {
+        return try {
+            val msgs = firestore.collection("chats").document(chatId).collection("messages").get().await()
+            var count = 0
+            msgs.documents.chunked(400).forEach { chunk ->
+                val batch = firestore.batch()
+                chunk.forEach { doc ->
+                    batch.update(doc.reference, "deletedForUids", FieldValue.arrayUnion(userId))
+                    count++
+                }
+                batch.commit().await()
+            }
+            Result.success(count)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 
     private suspend fun toggleFieldArray(chatId: String, field: String, userId: String) {

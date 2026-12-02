@@ -3,6 +3,8 @@ package com.example.pingroom
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.os.Build
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
@@ -12,6 +14,10 @@ class PingRoomApp : Application() {
     companion object {
         const val CHANNEL_MESSAGES_ID = "channel_messages"
         const val CHANNEL_CALLS_ID = "channel_calls"
+        const val CHANNEL_CALLS_RINGING_ID = "channel_calls_ring"
+        const val CHANNEL_BACKGROUND_LISTENER_ID = "channel_call_ready"
+        const val CHANNEL_ONGOING_CALL_ID = "channel_ongoing_call"
+        const val CHANNEL_MISSED_CALLS_ID = "channel_missed_calls"
     }
 
     override fun onCreate() {
@@ -68,8 +74,60 @@ class PingRoomApp : Application() {
                 setSound(null, null) // In-call ringtone managed by CallService
             }
 
+            // Ringing Incoming Call channel used by background / FCM notifications
+            val ringtoneUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            val ringtoneAttrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            val ringingCallChannel = NotificationChannel(
+                CHANNEL_CALLS_RINGING_ID,
+                "Incoming Call Alerts",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Rings and pops up incoming calls when PingRoom is closed or in the background"
+                enableVibration(true)
+                setSound(ringtoneUri, ringtoneAttrs)
+                lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+            }
+
+            // Ongoing silent call service notification channel
+            val ongoingCallChannel = NotificationChannel(
+                CHANNEL_ONGOING_CALL_ID,
+                "Ongoing Calls",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Persistent notification while a call is active"
+                setSound(null, null)
+            }
+
+            // Missed calls notification channel
+            val missedCallChannel = NotificationChannel(
+                CHANNEL_MISSED_CALLS_ID,
+                "Missed Calls",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Alerts for missed voice and video calls"
+                enableVibration(true)
+            }
+
+            // Silent low-importance channel keeping background call & message listener alive
+            val listenerChannel = NotificationChannel(
+                CHANNEL_BACKGROUND_LISTENER_ID,
+                "Call & Message Availability",
+                NotificationManager.IMPORTANCE_MIN
+            ).apply {
+                description = "Keeps incoming call alerts active while PingRoom is closed"
+                setShowBadge(false)
+                setSound(null, null)
+            }
+
             notificationManager?.createNotificationChannel(messageChannel)
             notificationManager?.createNotificationChannel(callChannel)
+            notificationManager?.createNotificationChannel(ringingCallChannel)
+            notificationManager?.createNotificationChannel(listenerChannel)
+            notificationManager?.createNotificationChannel(ongoingCallChannel)
+            notificationManager?.createNotificationChannel(missedCallChannel)
         }
     }
 }

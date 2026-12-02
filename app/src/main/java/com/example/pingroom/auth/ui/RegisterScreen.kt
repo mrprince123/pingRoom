@@ -278,25 +278,18 @@ fun RegisterScreen(
                     HorizontalDivider(modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                 }
 
-                // Google Button
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(9999.dp))
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(9999.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f))
-                        .clickable { viewModel.signInWithGoogle(context) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text("G", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = MaterialTheme.colorScheme.primary)
-                        Text("Continue with Google", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
-                    }
+                if (authState is AuthState.Error) {
+                    AuthErrorBanner(message = (authState as AuthState.Error).message)
                 }
+
+                // Google Button
+                GoogleSignInButton(
+                    isLoading = authState is AuthState.Loading,
+                    onClick = {
+                        focusManager.clearFocus()
+                        viewModel.signInWithGoogle(context)
+                    }
+                )
             }
 
             // Footer

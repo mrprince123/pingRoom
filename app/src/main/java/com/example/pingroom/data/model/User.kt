@@ -4,7 +4,9 @@ data class UserPreferences(
     val wallpaper: String = "DEFAULT",
     val disappearingDefault: Long = 0L, // 0 = Off, 86400000 = 24h, 604800000 = 7d, 7776000000 = 90d
     val readReceipts: Boolean = true,
-    val lastSeenVisibility: String = "EVERYONE" // "EVERYONE", "FRIENDS", "NOBODY"
+    val lastSeenVisibility: String = "EVERYONE", // "EVERYONE", "FRIENDS", "NOBODY"
+    val allowAddedToCalls: Boolean = true,
+    val verifiedBadge: Boolean = false
 )
 
 data class User(

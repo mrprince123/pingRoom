@@ -11,15 +11,17 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
+import com.example.pingroom.settings.data.AppPreferencesStore
+import com.example.pingroom.settings.data.ThemePresetId
 
 val DarkColorScheme = darkColorScheme(
     primary = DarkPrimary,
@@ -90,22 +92,30 @@ fun PingRoomTheme(
     dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    val systemInDark = isSystemInDarkTheme()
-    var isDarkState by remember { mutableStateOf(forceDark ?: true) }
+    val context = LocalContext.current
+    val appPrefs = remember { AppPreferencesStore.get(context) }
+    val appearance by appPrefs.appearance.collectAsState()
 
-    val isDark = forceDark ?: isDarkState
+    val isDark = forceDark ?: appearance.isDark
     val themeController = remember(isDark) {
         ThemeController(
             isDark = isDark,
-            toggleTheme = { isDarkState = !isDarkState }
+            toggleTheme = { appPrefs.updateAppearance { it.copy(isDark = !it.isDark) } }
         )
     }
 
+    val accentColor = Color(appearance.customAccentHex)
+    val bgOverride = Color(appearance.preset.bgHex)
+
     val colorScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            val context = LocalContext.current
             if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
+        isDark && appearance.preset != ThemePresetId.OCEAN_TEAL -> DarkColorScheme.copy(
+            primary = accentColor,
+            background = bgOverride,
+            surface = bgOverride
+        )
         isDark -> DarkColorScheme
         else -> LightColorScheme
     }

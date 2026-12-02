@@ -1,10 +1,12 @@
 package com.example.pingroom.call.data
 
+import android.util.Log
+import com.example.pingroom.data.model.CallQualityMetrics
 import com.example.pingroom.data.model.CallSessionStatus
 import com.example.pingroom.data.model.CallSignaling
 import com.example.pingroom.data.model.CallType
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.ListenerRegistration
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -28,10 +30,27 @@ interface CallRepository {
         offerSdp: String
     ): Result<CallSignaling>
 
+    suspend fun markRinging(callId: String)
     suspend fun answerCall(callId: String, answerSdp: String): Result<Unit>
+    suspend fun updateOfferSdp(callId: String, offerSdp: String): Result<Unit>
+    suspend fun updateAnswerSdp(callId: String, answerSdp: String): Result<Unit>
     suspend fun addCandidate(callId: String, isCaller: Boolean, sdpMid: String, sdpMLineIndex: Int, sdp: String)
-    suspend fun endCall(callId: String, durationSeconds: Long)
+    suspend fun endCall(
+        callId: String,
+        durationSeconds: Long,
+        metrics: CallQualityMetrics? = null,
+        endReason: String = "ENDED"
+    )
     suspend fun declineCall(callId: String)
+    suspend fun markMissed(callId: String)
+    suspend fun updateCallType(callId: String, type: CallType)
+    suspend fun requestSwitchToVideo(callId: String, requesterUid: String, targetType: CallType)
+    suspend fun clearSwitchRequest(callId: String)
+    suspend fun requestRecordingConsent(callId: String, requesterUid: String?)
+    suspend fun setRecordingActive(callId: String, activeByUid: String?)
+    suspend fun sendCallReaction(callId: String, reactionPayload: String, senderUid: String)
+    suspend fun inviteParticipant(callId: String, participantUid: String): Result<Unit>
+    suspend fun getCallById(callId: String): CallSignaling?
     suspend fun deleteCallHistoryItem(callId: String, userId: String): Result<Unit>
     suspend fun clearCallHistory(userId: String): Result<Int>
     fun getCallHistory(userId: String): Flow<List<CallSignaling>>
@@ -64,7 +83,11 @@ class CallRepositoryImpl(
 
     override fun listenToCallSession(callId: String): Flow<CallSignaling?> = callbackFlow {
         val listener = firestore.collection("calls").document(callId)
-            .addSnapshotListener { snapshot, _ ->
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    Log.w("CallRepository", "listenToCallSession error for $callId: ${error.message}")
+                    return@addSnapshotListener
+                }
                 val call = snapshot?.toObject(CallSignaling::class.java)
                 trySend(call)
             }
@@ -121,8 +144,17 @@ class CallRepositoryImpl(
             firestore.collection("calls").document(callId).set(callSession).await()
             Result.success(callSession)
         } catch (e: Exception) {
+            Log.e("CallRepository", "initiateCall failed for $callId", e)
             Result.failure(e)
         }
+    }
+
+    override suspend fun markRinging(callId: String) {
+        try {
+            firestore.collection("calls").document(callId)
+                .update("status", CallSessionStatus.RINGING.name)
+                .await()
+        } catch (_: Exception) {}
     }
 
     override suspend fun answerCall(callId: String, answerSdp: String): Result<Unit> {
@@ -133,6 +165,25 @@ class CallRepositoryImpl(
                     "answerSdp" to answerSdp
                 )
             ).await()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Log.e("CallRepository", "answerCall failed for $callId", e)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun updateOfferSdp(callId: String, offerSdp: String): Result<Unit> {
+        return try {
+            firestore.collection("calls").document(callId).update("offerSdp", offerSdp).await()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun updateAnswerSdp(callId: String, answerSdp: String): Result<Unit> {
+        return try {
+            firestore.collection("calls").document(callId).update("answerSdp", answerSdp).await()
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)
@@ -158,18 +209,33 @@ class CallRepositoryImpl(
                 .collection(subcollection)
                 .add(candidateMap)
                 .await()
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            Log.w("CallRepository", "addCandidate failed for $callId/$isCaller: ${e.message}")
+        }
     }
 
-    override suspend fun endCall(callId: String, durationSeconds: Long) {
+    override suspend fun endCall(
+        callId: String,
+        durationSeconds: Long,
+        metrics: CallQualityMetrics?,
+        endReason: String
+    ) {
         try {
-            firestore.collection("calls").document(callId).update(
-                mapOf(
-                    "status" to CallSessionStatus.ENDED.name,
-                    "endedAt" to System.currentTimeMillis(),
-                    "durationSeconds" to durationSeconds
-                )
-            ).await()
+            val updates = mutableMapOf<String, Any>(
+                "status" to CallSessionStatus.ENDED.name,
+                "endedAt" to System.currentTimeMillis(),
+                "durationSeconds" to durationSeconds,
+                "endReason" to endReason
+            )
+            if (metrics != null) {
+                updates["avgBitrateKbps"] = metrics.avgBitrateKbps
+                updates["rttMs"] = metrics.rttMs
+                updates["packetLossPct"] = metrics.packetLossPct
+                updates["resolution"] = metrics.resolution
+                updates["fps"] = metrics.fps
+                updates["codec"] = metrics.codec
+            }
+            firestore.collection("calls").document(callId).update(updates).await()
         } catch (_: Exception) {}
     }
 
@@ -178,10 +244,102 @@ class CallRepositoryImpl(
             firestore.collection("calls").document(callId).update(
                 mapOf(
                     "status" to CallSessionStatus.DECLINED.name,
-                    "endedAt" to System.currentTimeMillis()
+                    "endedAt" to System.currentTimeMillis(),
+                    "endReason" to "DECLINED"
                 )
             ).await()
         } catch (_: Exception) {}
+    }
+
+    override suspend fun markMissed(callId: String) {
+        try {
+            firestore.collection("calls").document(callId).update(
+                mapOf(
+                    "status" to CallSessionStatus.MISSED.name,
+                    "endedAt" to System.currentTimeMillis(),
+                    "endReason" to "MISSED"
+                )
+            ).await()
+        } catch (_: Exception) {}
+    }
+
+    override suspend fun updateCallType(callId: String, type: CallType) {
+        try {
+            firestore.collection("calls").document(callId).update("type", type.name).await()
+        } catch (_: Exception) {}
+    }
+
+    override suspend fun requestSwitchToVideo(callId: String, requesterUid: String, targetType: CallType) {
+        try {
+            firestore.collection("calls").document(callId).update(
+                mapOf(
+                    "switchRequestedBy" to requesterUid,
+                    "switchTargetType" to targetType.name
+                )
+            ).await()
+        } catch (_: Exception) {}
+    }
+
+    override suspend fun clearSwitchRequest(callId: String) {
+        try {
+            firestore.collection("calls").document(callId).update(
+                mapOf(
+                    "switchRequestedBy" to null,
+                    "switchTargetType" to null
+                )
+            ).await()
+        } catch (_: Exception) {}
+    }
+
+    override suspend fun requestRecordingConsent(callId: String, requesterUid: String?) {
+        try {
+            firestore.collection("calls").document(callId)
+                .update("recordingRequestedBy", requesterUid)
+                .await()
+        } catch (_: Exception) {}
+    }
+
+    override suspend fun setRecordingActive(callId: String, activeByUid: String?) {
+        try {
+            firestore.collection("calls").document(callId).update(
+                mapOf(
+                    "recordingRequestedBy" to null,
+                    "recordingActiveBy" to activeByUid
+                )
+            ).await()
+        } catch (_: Exception) {}
+    }
+
+    override suspend fun sendCallReaction(callId: String, reactionPayload: String, senderUid: String) {
+        try {
+            firestore.collection("calls").document(callId).update(
+                mapOf(
+                    "lastReaction" to reactionPayload,
+                    "lastReactionAt" to System.currentTimeMillis(),
+                    "lastReactionBy" to senderUid
+                )
+            ).await()
+        } catch (_: Exception) {}
+    }
+
+    override suspend fun inviteParticipant(callId: String, participantUid: String): Result<Unit> {
+        return try {
+            firestore.collection("calls").document(callId).update(
+                "invitedParticipantUids", FieldValue.arrayUnion(participantUid)
+            ).await()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun getCallById(callId: String): CallSignaling? {
+        return try {
+            firestore.collection("calls").document(callId).get().await()
+                .toObject(CallSignaling::class.java)
+        } catch (_: Exception) {
+            null
+        }
     }
 
     override suspend fun deleteCallHistoryItem(callId: String, userId: String): Result<Unit> {
@@ -224,7 +382,7 @@ class CallRepositoryImpl(
     }
 
     private fun CallSignaling.isHistoryEntry(): Boolean =
-        status in setOf(CallSessionStatus.ENDED, CallSessionStatus.DECLINED)
+        status in setOf(CallSessionStatus.ENDED, CallSessionStatus.DECLINED, CallSessionStatus.MISSED)
 
     private suspend fun deleteCallDocument(callRef: com.google.firebase.firestore.DocumentReference) {
         for (collectionName in listOf("callerCandidates", "receiverCandidates")) {
@@ -251,7 +409,7 @@ class CallRepositoryImpl(
         fun emitCombined() {
             val combined = (callerCalls + receiverCalls)
                 .distinctBy { it.callId }
-                .filter { it.status in listOf(CallSessionStatus.ENDED, CallSessionStatus.DECLINED) }
+                .filter { it.isHistoryEntry() }
                 .sortedByDescending { it.createdAt }
             trySend(combined)
         }

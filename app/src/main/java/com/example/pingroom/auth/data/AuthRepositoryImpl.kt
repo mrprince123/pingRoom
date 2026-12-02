@@ -1,15 +1,25 @@
 package com.example.pingroom.auth.data
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
+import android.util.Log
+import androidx.credentials.Credential
 import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.pingroom.auth.domain.AuthState
 import com.example.pingroom.data.model.User
 import com.example.pingroom.data.model.UserPreferences
+import com.example.pingroom.notification.PingFirebaseMessagingService
 import com.example.pingroom.presence.data.FirebasePresenceManager
 import com.example.pingroom.presence.data.PresenceManager
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.GoogleAuthProvider
@@ -65,6 +75,7 @@ class AuthRepositoryImpl(
                         _currentUser.value = user
                         _authState.value = AuthState.Authenticated(user)
                         presenceManager.trackUserPresence(firebaseUser.uid)
+                        PingFirebaseMessagingService.syncFcmToken(firebaseUser.uid)
                     }
                 }
             } else {
@@ -116,6 +127,7 @@ class AuthRepositoryImpl(
             _currentUser.value = user
             _authState.value = AuthState.Authenticated(user)
             presenceManager.trackUserPresence(user.uid)
+            PingFirebaseMessagingService.syncFcmToken(user.uid)
             Result.success(user)
         } catch (e: Exception) {
             _authState.value = AuthState.Error(e.localizedMessage ?: "Invalid email or password")
@@ -126,48 +138,123 @@ class AuthRepositoryImpl(
     override suspend fun signInWithGoogle(context: Context): Result<User> {
         return try {
             _authState.value = AuthState.Loading
-            val credentialManager = CredentialManager.create(context)
-            val webClientId = "YOUR_SERVER_WEB_CLIENT_ID.apps.googleusercontent.com"
-
-            val googleIdOption = GetGoogleIdOption.Builder()
-                .setFilterByAuthorizedAccounts(false)
-                .setServerClientId(webClientId)
-                .setAutoSelectEnabled(false)
-                .build()
-
-            val request = GetCredentialRequest.Builder()
-                .addCredentialOption(googleIdOption)
-                .build()
-
-            val result = credentialManager.getCredential(context, request)
-            val credential = result.credential
-
-            if (credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
-                val idToken = googleIdTokenCredential.idToken
-                val authCredential = GoogleAuthProvider.getCredential(idToken, null)
-                val authResult = auth.signInWithCredential(authCredential).await()
-                val firebaseUser = authResult.user ?: throw Exception("Google Sign-In failed")
-
-                val user = fetchOrCreateUserProfile(
-                    firebaseUser.uid,
-                    firebaseUser.displayName.orEmpty().ifBlank { "Google User" },
-                    firebaseUser.email.orEmpty(),
-                    firebaseUser.photoUrl?.toString().orEmpty()
-                )
-                _currentUser.value = user
-                _authState.value = AuthState.Authenticated(user)
-                presenceManager.trackUserPresence(user.uid)
-                Result.success(user)
-            } else {
-                throw Exception("Unexpected credential type: ${credential.type}")
+            val webClientId = resolveWebClientId(context)
+            if (webClientId == null) {
+                val msg = "Google Sign-In is not configured: missing default_web_client_id. Enable Google Sign-In in Firebase Console, add your app SHA-1, and update app/google-services.json."
+                Log.e(TAG, msg)
+                _authState.value = AuthState.Error(msg)
+                return Result.failure(IllegalStateException(msg))
             }
+
+            val activityContext = context.findActivity() ?: context
+            val credentialManager = CredentialManager.create(activityContext)
+            val credential = requestGoogleCredential(credentialManager, activityContext, webClientId)
+
+            val isGoogleIdToken = credential is CustomCredential && (
+                credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL ||
+                    credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_SIWG_CREDENTIAL
+                )
+            if (!isGoogleIdToken) {
+                throw IllegalStateException("Unexpected credential type: ${credential.type}")
+            }
+
+            val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
+            val authCredential = GoogleAuthProvider.getCredential(googleIdTokenCredential.idToken, null)
+            val authResult = auth.signInWithCredential(authCredential).await()
+            val firebaseUser = authResult.user ?: throw IllegalStateException("Google Sign-In failed")
+
+            val user = fetchOrCreateUserProfile(
+                firebaseUser.uid,
+                firebaseUser.displayName.orEmpty().ifBlank { "Google User" },
+                firebaseUser.email.orEmpty(),
+                firebaseUser.photoUrl?.toString().orEmpty()
+            )
+            _currentUser.value = user
+            _authState.value = AuthState.Authenticated(user)
+            presenceManager.trackUserPresence(user.uid)
+            PingFirebaseMessagingService.syncFcmToken(user.uid)
+            Result.success(user)
         } catch (e: GetCredentialCancellationException) {
             _authState.value = AuthState.Unauthenticated
             Result.failure(Exception("Sign in cancelled"))
+        } catch (e: NoCredentialException) {
+            Log.e(TAG, "NoCredentialException during Google Sign-In", e)
+            val msg = "No Google account found on this device. Add a Google account in Settings and verify Firebase OAuth SHA-1 configuration."
+            _authState.value = AuthState.Error(msg)
+            Result.failure(Exception(msg, e))
+        } catch (e: GetCredentialProviderConfigurationException) {
+            Log.e(TAG, "Credential provider configuration error", e)
+            val msg = "Google Play Services Credential Manager is unavailable or outdated on this device."
+            _authState.value = AuthState.Error(msg)
+            Result.failure(Exception(msg, e))
+        } catch (e: GetCredentialException) {
+            Log.e(TAG, "GetCredentialException [${e.type}]: ${e.errorMessage}", e)
+            val detail = e.errorMessage?.toString()?.takeIf { it.isNotBlank() } ?: e.localizedMessage
+            val msg = if (!detail.isNullOrBlank()) "Google Sign-In failed: $detail" else "Google Sign-In failed"
+            _authState.value = AuthState.Error(msg)
+            Result.failure(Exception(msg, e))
         } catch (e: Exception) {
-            _authState.value = AuthState.Error(e.localizedMessage ?: "Google sign in error")
+            Log.e(TAG, "Google Sign-In error", e)
+            val msg = e.localizedMessage ?: "Google sign in error"
+            _authState.value = AuthState.Error(msg)
             Result.failure(e)
+        }
+    }
+
+    /** Requests a Google ID credential via One Tap, falling back to the explicit Sign-In sheet. */
+    private suspend fun requestGoogleCredential(
+        credentialManager: CredentialManager,
+        activityContext: Context,
+        webClientId: String
+    ): Credential {
+        val googleIdOption = GetGoogleIdOption.Builder()
+            .setFilterByAuthorizedAccounts(false)
+            .setServerClientId(webClientId)
+            .setAutoSelectEnabled(false)
+            .build()
+
+        val oneTapRequest = GetCredentialRequest.Builder()
+            .addCredentialOption(googleIdOption)
+            .build()
+
+        return try {
+            credentialManager.getCredential(activityContext, oneTapRequest).credential
+        } catch (e: NoCredentialException) {
+            Log.w(TAG, "One Tap returned NoCredentialException; retrying with GetSignInWithGoogleOption", e)
+            val signInWithGoogleOption = GetSignInWithGoogleOption.Builder(webClientId).build()
+            val explicitRequest = GetCredentialRequest.Builder()
+                .addCredentialOption(signInWithGoogleOption)
+                .build()
+            credentialManager.getCredential(activityContext, explicitRequest).credential
+        }
+    }
+
+    companion object {
+        private const val TAG = "AuthRepositoryImpl"
+
+        internal fun isValidWebClientId(value: String?): Boolean {
+            if (value.isNullOrBlank()) return false
+            val trimmed = value.trim()
+            if (trimmed.startsWith("YOUR_", ignoreCase = true)) return false
+            return trimmed.endsWith(".apps.googleusercontent.com")
+        }
+
+        internal fun resolveWebClientId(context: Context): String? {
+            val candidateNames = listOf("default_web_client_id", "google_web_client_id")
+            for (resName in candidateNames) {
+                val resId = context.resources.getIdentifier(resName, "string", context.packageName)
+                if (resId != 0) {
+                    val value = context.getString(resId).trim()
+                    if (isValidWebClientId(value)) return value
+                }
+            }
+            return null
+        }
+
+        internal tailrec fun Context.findActivity(): Activity? = when (this) {
+            is Activity -> this
+            is ContextWrapper -> baseContext.findActivity()
+            else -> null
         }
     }
 
@@ -204,6 +291,7 @@ class AuthRepositoryImpl(
                 _currentUser.value = profile
                 _authState.value = AuthState.Authenticated(profile)
                 presenceManager.trackUserPresence(profile.uid)
+                PingFirebaseMessagingService.syncFcmToken(profile.uid)
             }
             Result.success(verified)
         } catch (e: Exception) {
@@ -216,6 +304,11 @@ class AuthRepositoryImpl(
             val uid = auth.currentUser?.uid
             if (uid != null) {
                 presenceManager.goOffline(uid)
+                runCatching {
+                    firestore.collection("users").document(uid)
+                        .set(mapOf("fcmToken" to ""), SetOptions.merge())
+                        .await()
+                }
             }
             auth.signOut()
             _currentUser.value = null

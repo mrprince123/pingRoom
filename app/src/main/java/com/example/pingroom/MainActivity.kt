@@ -1,21 +1,20 @@
 package com.example.pingroom
 
 import android.Manifest
-import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import android.widget.Toast
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,17 +25,21 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Button
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.fragment.app.FragmentActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -69,12 +72,19 @@ import com.example.pingroom.auth.ui.LoginScreen
 import com.example.pingroom.auth.ui.RegisterScreen
 import com.example.pingroom.auth.ui.VerifyEmailScreen
 import com.example.pingroom.call.data.CallRepositoryImpl
+import com.example.pingroom.call.service.ActiveCallBridge
+import com.example.pingroom.call.ui.CallActivity
+import com.example.pingroom.call.ui.CallInfoScreen
 import com.example.pingroom.call.ui.CallScreen
+import com.example.pingroom.call.ui.CallSettingsScreen
 import com.example.pingroom.call.ui.CallsHistoryScreen
+import com.example.pingroom.call.ui.GestureReactionsScreen
 import com.example.pingroom.chat.data.ChatRepositoryImpl
 import com.example.pingroom.chat.ui.ChatListScreen
+import com.example.pingroom.chat.ui.ChatMediaGalleryScreen
 import com.example.pingroom.chat.ui.ChatScreen
 import com.example.pingroom.chat.ui.ChatViewModel
+import com.example.pingroom.chat.ui.StarredMessagesScreen
 import com.example.pingroom.contacts.data.ContactsRepositoryImpl
 import com.example.pingroom.contacts.ui.ContactsScreen
 import com.example.pingroom.data.model.CallSessionStatus
@@ -83,9 +93,13 @@ import com.example.pingroom.data.model.CallType
 import com.example.pingroom.data.model.Chat
 import com.example.pingroom.data.model.StatusStory
 import com.example.pingroom.data.model.User
+import com.example.pingroom.friends.ui.CirclesScreen
 import com.example.pingroom.group.ui.CreateGroupScreen
 import com.example.pingroom.group.ui.GroupInfoScreen
 import com.example.pingroom.profile.ui.ProfileScreen
+import com.example.pingroom.settings.data.AppPreferencesStore
+import com.example.pingroom.settings.ui.AppearanceScreen
+import com.example.pingroom.settings.ui.PrivacySecurityScreen
 import com.example.pingroom.settings.ui.SettingsScreen
 import com.example.pingroom.status.data.StatusRepositoryImpl
 import com.example.pingroom.status.ui.StatusScreen
@@ -99,7 +113,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import java.util.UUID
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
 
     private val authRepository = AuthRepositoryImpl()
     private val chatRepository = ChatRepositoryImpl()
@@ -109,31 +123,118 @@ class MainActivity : ComponentActivity() {
     private val friendRepository = com.example.pingroom.friends.data.FriendRepositoryImpl()
 
     private val intentFlow = kotlinx.coroutines.flow.MutableStateFlow<Intent?>(null)
+    private var appUnlocked by mutableStateOf(false)
+    private var lastPausedAtMs = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         intentFlow.value = intent
 
+        val sec = AppPreferencesStore.get(this).security.value
+        if (sec.blockScreenshots) {
+            window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        appUnlocked = !sec.appLockEnabled
+
         setContent {
             PingRoomTheme {
-                MainAppNavHost(
-                    authRepository = authRepository,
-                    chatRepository = chatRepository,
-                    callRepository = callRepository,
-                    statusRepository = statusRepository,
-                    contactsRepository = contactsRepository,
-                    friendRepository = friendRepository,
-                    intentFlow = intentFlow
-                )
+                val appPrefs = remember { AppPreferencesStore.get(this) }
+                val secState by appPrefs.security.collectAsState()
+                if (secState.appLockEnabled && !appUnlocked) {
+                    AppLockOverlay(
+                        onUnlock = { triggerBiometricUnlock() }
+                    )
+                    LaunchedEffect(Unit) {
+                        triggerBiometricUnlock()
+                    }
+                } else {
+                    MainAppNavHost(
+                        authRepository = authRepository,
+                        chatRepository = chatRepository,
+                        callRepository = callRepository,
+                        statusRepository = statusRepository,
+                        contactsRepository = contactsRepository,
+                        friendRepository = friendRepository,
+                        intentFlow = intentFlow
+                    )
+                }
             }
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        lastPausedAtMs = System.currentTimeMillis()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val sec = AppPreferencesStore.get(this).security.value
+        if (sec.appLockEnabled && lastPausedAtMs > 0L) {
+            val elapsedSec = (System.currentTimeMillis() - lastPausedAtMs) / 1000L
+            if (elapsedSec >= sec.appLockTimeoutSec) {
+                appUnlocked = false
+            }
+        }
+    }
+
+    private fun triggerBiometricUnlock() {
+        val executor = ContextCompat.getMainExecutor(this)
+        val prompt = BiometricPrompt(
+            this,
+            executor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    appUnlocked = true
+                }
+            }
+        )
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("PingRoom is locked")
+            .setSubtitle("Use your fingerprint, face or screen lock to open PingRoom")
+            .setAllowedAuthenticators(
+                BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+            )
+            .build()
+        runCatching { prompt.authenticate(info) }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         intentFlow.value = intent
+    }
+}
+
+@Composable
+private fun AppLockOverlay(onUnlock: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surface),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier.padding(32.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(72.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(36.dp))
+            }
+            Text("App is locked", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Text("Verify your identity to open PingRoom.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Button(onClick = onUnlock) {
+                Text("Unlock PingRoom")
+            }
+        }
     }
 }
 
@@ -191,19 +292,23 @@ fun MainAppNavHost(
                         seenMessageIds.add(lastMsg.id)
                     } else if (lastMsg.senderId != uid && !seenMessageIds.contains(lastMsg.id)) {
                         seenMessageIds.add(lastMsg.id)
-                        val otherUid = chat.participants.firstOrNull { it != uid }.orEmpty()
-                        val senderName = if (chat.isGroup) {
-                            "${lastMsg.senderName} (${chat.groupName ?: "Group"})"
-                        } else {
-                            chat.participantNames[otherUid]?.ifBlank { lastMsg.senderName } ?: lastMsg.senderName
+                        val mutedUntil = chat.mutedUntil[uid] ?: 0L
+                        val isCurrentlyMuted = chat.mutedBy.contains(uid) && (mutedUntil == 0L || mutedUntil > System.currentTimeMillis())
+                        if (!isCurrentlyMuted) {
+                            val otherUid = chat.participants.firstOrNull { it != uid }.orEmpty()
+                            val senderName = if (chat.isGroup) {
+                                "${lastMsg.senderName} (${chat.groupName ?: "Group"})"
+                            } else {
+                                chat.participantNames[otherUid]?.ifBlank { lastMsg.senderName } ?: lastMsg.senderName
+                            }
+                            PingNotificationManager.showMessageNotification(
+                                context = context,
+                                chatId = chat.id,
+                                title = senderName.ifBlank { "New Message" },
+                                content = lastMsg.content,
+                                isOutbound = false
+                            )
                         }
-                        PingNotificationManager.showMessageNotification(
-                            context = context,
-                            chatId = chat.id,
-                            title = senderName.ifBlank { "New Message" },
-                            content = lastMsg.content,
-                            isOutbound = false
-                        )
                     }
                 }
                 isInitial = false
@@ -233,8 +338,25 @@ fun MainAppNavHost(
             val partnerName = it.getStringExtra("partnerName") ?: "User"
             val callType = it.getStringExtra("callType") ?: "VIDEO"
             val isCaller = it.getBooleanExtra("isCaller", false)
-            navController.navigate("call/$callId/$targetUid/$partnerName/$callType/$isCaller")
+            context.startActivity(
+                CallActivity.createIntent(
+                    context = context,
+                    callId = callId,
+                    targetUid = targetUid,
+                    partnerName = partnerName,
+                    callType = callType,
+                    isCaller = isCaller,
+                    currentUserName = currentUser?.name.orEmpty(),
+                    currentUserPhoto = currentUser?.photoUrl.orEmpty()
+                )
+            )
             it.removeExtra("callId")
+        }
+
+        val openTab = it.getStringExtra("open_tab")
+        if (openTab == "calls") {
+            navController.navigate("calls") { launchSingleTop = true }
+            it.removeExtra("open_tab")
         }
 
         val testNotif = it.getStringExtra("test_notif")
@@ -253,7 +375,7 @@ fun MainAppNavHost(
         authViewModel.eventFlow.collectLatest { event ->
             when (event) {
                 is AuthEvent.ShowToast -> {
-                    // Handled in composable or Toast
+                    Toast.makeText(context, event.message, Toast.LENGTH_LONG).show()
                 }
                 is AuthEvent.NavigateToHome -> {
                     navController.navigate("chat_list") {
@@ -292,7 +414,16 @@ fun MainAppNavHost(
                     popUpTo(navController.graph.startDestinationId) { inclusive = true }
                 }
             }
+        } else if (authState is AuthState.EmailNotVerified) {
+            com.example.pingroom.call.service.PingCallListenerService.stop(context)
+            val currentRoute = navController.currentDestination?.route
+            if (currentRoute != null && !currentRoute.startsWith("verify_email")) {
+                navController.navigate("verify_email/${(authState as AuthState.EmailNotVerified).email}") {
+                    popUpTo(0) { inclusive = true }
+                }
+            }
         } else if (authState is AuthState.Unauthenticated) {
+            com.example.pingroom.call.service.PingCallListenerService.stop(context)
             val currentRoute = navController.currentDestination?.route
             if (currentRoute !in listOf("splash", "login", "register", "forgot_password", null)) {
                 navController.navigate("login") {
@@ -384,7 +515,8 @@ fun MainAppNavHost(
                     onCallsTabClick = {
                         navController.navigate("calls") { launchSingleTop = true }
                     },
-                    onOpenProfile = { navController.navigate("profile") }
+                    onOpenProfile = { navController.navigate("profile") },
+                    onOpenStarredMessages = { navController.navigate("starred") }
                 )
             }
 
@@ -399,14 +531,39 @@ fun MainAppNavHost(
                         onNavigateBack = { navController.popBackStack() },
                         onStartVoiceCall = { targetUid, partnerName ->
                             val callId = UUID.randomUUID().toString()
-                            navController.navigate("call/$callId/$targetUid/$partnerName/AUDIO/true")
+                            context.startActivity(
+                                CallActivity.createIntent(
+                                    context = context,
+                                    callId = callId,
+                                    targetUid = targetUid,
+                                    partnerName = partnerName,
+                                    callType = CallType.AUDIO.name,
+                                    isCaller = true,
+                                    currentUserName = currentUser?.name.orEmpty(),
+                                    currentUserPhoto = currentUser?.photoUrl.orEmpty()
+                                )
+                            )
                         },
                         onStartVideoCall = { targetUid, partnerName ->
                             val callId = UUID.randomUUID().toString()
-                            navController.navigate("call/$callId/$targetUid/$partnerName/VIDEO/true")
+                            context.startActivity(
+                                CallActivity.createIntent(
+                                    context = context,
+                                    callId = callId,
+                                    targetUid = targetUid,
+                                    partnerName = partnerName,
+                                    callType = CallType.VIDEO.name,
+                                    isCaller = true,
+                                    currentUserName = currentUser?.name.orEmpty(),
+                                    currentUserPhoto = currentUser?.photoUrl.orEmpty()
+                                )
+                            )
                         },
                         onOpenGroupInfo = { chatId ->
                             navController.navigate("group_info/$chatId")
+                        },
+                        onOpenMediaGallery = { title ->
+                            navController.navigate("chat_media/${android.net.Uri.encode(title)}")
                         }
                     )
                 }
@@ -485,12 +642,138 @@ fun MainAppNavHost(
                     callRepository = callRepository,
                     onStartCall = { targetUid, partnerName, type ->
                         val callId = UUID.randomUUID().toString()
-                        navController.navigate("call/$callId/$targetUid/$partnerName/${type.name}/true")
+                        context.startActivity(
+                            CallActivity.createIntent(
+                                context = context,
+                                callId = callId,
+                                targetUid = targetUid,
+                                partnerName = partnerName,
+                                callType = type.name,
+                                isCaller = true,
+                                currentUserName = currentUser?.name.orEmpty(),
+                                currentUserPhoto = currentUser?.photoUrl.orEmpty()
+                            )
+                        )
                     },
                     onNewCallClick = { navController.navigate("contacts") },
+                    onOpenCallInfo = { callId ->
+                        navController.navigate("call_info/$callId")
+                    },
+                    onOpenCallSettings = {
+                        navController.navigate("call_settings")
+                    },
                     onChatsTabClick = { navController.navigate("chat_list") { launchSingleTop = true } },
                     onStatusTabClick = { navController.navigate("status") { launchSingleTop = true } },
                     onSettingsTabClick = { navController.navigate("settings") { launchSingleTop = true } }
+                )
+            }
+
+            composable(
+                route = "call_info/{callId}",
+                arguments = listOf(navArgument("callId") { type = NavType.StringType })
+            ) { backStackEntry ->
+                val cid = backStackEntry.arguments?.getString("callId").orEmpty()
+                CallInfoScreen(
+                    callId = cid,
+                    currentUserId = currentUser?.uid.orEmpty(),
+                    callRepository = callRepository,
+                    onNavigateBack = { navController.popBackStack() },
+                    onCallBack = { targetUid, partnerName, type ->
+                        val newCallId = UUID.randomUUID().toString()
+                        context.startActivity(
+                            CallActivity.createIntent(
+                                context = context,
+                                callId = newCallId,
+                                targetUid = targetUid,
+                                partnerName = partnerName,
+                                callType = type.name,
+                                isCaller = true,
+                                currentUserName = currentUser?.name.orEmpty(),
+                                currentUserPhoto = currentUser?.photoUrl.orEmpty()
+                            )
+                        )
+                    },
+                    onOpenChat = { targetUid ->
+                        val myUid = currentUser?.uid.orEmpty()
+                        coroutineScope.launch {
+                            val chat = chatRepository.getOrCreateDirectChat(myUid, targetUid).getOrNull()
+                            if (chat != null) {
+                                activeChat = chat
+                                chatViewModel.selectChat(chat)
+                                navController.navigate("chat")
+                            }
+                        }
+                    }
+                )
+            }
+
+            composable("call_settings") {
+                CallSettingsScreen(
+                    onNavigateBack = { navController.popBackStack() },
+                    onOpenGestureReactions = { navController.navigate("gesture_reactions") },
+                    onAllowAddedToCallsChanged = { allowed ->
+                        currentUser?.let { u ->
+                            coroutineScope.launch {
+                                authRepository.updateUserPreferences(
+                                    u.uid,
+                                    u.preferences.copy(allowAddedToCalls = allowed)
+                                )
+                            }
+                        }
+                    }
+                )
+            }
+
+            composable("gesture_reactions") {
+                GestureReactionsScreen(onNavigateBack = { navController.popBackStack() })
+            }
+
+            composable("privacy_security") {
+                currentUser?.let { u ->
+                    PrivacySecurityScreen(
+                        currentUser = u,
+                        authRepository = authRepository,
+                        friendRepository = friendRepository,
+                        onNavigateBack = { navController.popBackStack() }
+                    )
+                }
+            }
+
+            composable("appearance") {
+                AppearanceScreen(onNavigateBack = { navController.popBackStack() })
+            }
+
+            composable("circles") {
+                currentUser?.let { u ->
+                    CirclesScreen(currentUser = u, onNavigateBack = { navController.popBackStack() })
+                }
+            }
+
+            composable("starred") {
+                val allChats by chatViewModel.allChats.collectAsState()
+                StarredMessagesScreen(
+                    currentUserId = currentUser?.uid.orEmpty(),
+                    chats = allChats,
+                    chatRepository = chatRepository,
+                    onNavigateBack = { navController.popBackStack() },
+                    onOpenChat = { chat ->
+                        activeChat = chat
+                        chatViewModel.selectChat(chat)
+                        navController.navigate("chat")
+                    }
+                )
+            }
+
+            composable(
+                route = "chat_media/{chatTitle}",
+                arguments = listOf(navArgument("chatTitle") { type = NavType.StringType })
+            ) { backStackEntry ->
+                val title = backStackEntry.arguments?.getString("chatTitle").orEmpty()
+                val chatMsgs by chatViewModel.messages.collectAsState()
+                ChatMediaGalleryScreen(
+                    chatTitle = title,
+                    messages = chatMsgs,
+                    onNavigateBack = { navController.popBackStack() }
                 )
             }
 
@@ -561,7 +844,19 @@ fun MainAppNavHost(
                     },
                     onStartCallWithUser = { targetUser, type ->
                         val callId = UUID.randomUUID().toString()
-                        navController.navigate("call/$callId/${targetUser.uid}/${targetUser.name.ifBlank { "User" }}/${type.name}/true")
+                        context.startActivity(
+                            CallActivity.createIntent(
+                                context = context,
+                                callId = callId,
+                                targetUid = targetUser.uid,
+                                partnerName = targetUser.name.ifBlank { "User" },
+                                partnerPhoto = targetUser.photoUrl,
+                                callType = type.name,
+                                isCaller = true,
+                                currentUserName = currentUser?.name.orEmpty(),
+                                currentUserPhoto = currentUser?.photoUrl.orEmpty()
+                            )
+                        )
                     }
                 )
             }
@@ -591,6 +886,12 @@ fun MainAppNavHost(
                                 popUpTo(0) { inclusive = true }
                             }
                         },
+                        onOpenCallSettings = { navController.navigate("call_settings") },
+                        onOpenGestureReactions = { navController.navigate("gesture_reactions") },
+                        onOpenPrivacySecurity = { navController.navigate("privacy_security") },
+                        onOpenAppearance = { navController.navigate("appearance") },
+                        onOpenCircles = { navController.navigate("circles") },
+                        onOpenStarredMessages = { navController.navigate("starred") },
                         onChatsTabClick = { navController.navigate("chat_list") { launchSingleTop = true } },
                         onCallsTabClick = { navController.navigate("calls") { launchSingleTop = true } },
                         onStatusTabClick = { navController.navigate("status") { launchSingleTop = true } }
@@ -599,19 +900,73 @@ fun MainAppNavHost(
             }
         }
 
-        // --- Real-time Incoming Call Overlay (Triggered on any screen) ---
-        if (incomingCall != null && incomingCall?.status == CallSessionStatus.CALLING) {
-            val call = incomingCall!!
+        // --- In-App Return-To-Call Mini Banner (Velvet Minimise Call) ---
+        val activeCall by ActiveCallBridge.summary.collectAsState()
+        val handledCallIds = remember { androidx.compose.runtime.mutableStateListOf<String>() }
+        if (activeCall.isActive) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(9999.dp))
+                    .background(CallAccept)
+                    .clickable {
+                        context.startActivity(
+                            Intent(context, CallActivity::class.java).apply {
+                                flags = Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                            }
+                        )
+                    }
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Tap to return to call · ${activeCall.partnerName}",
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                val m = activeCall.durationSeconds / 60
+                val s = activeCall.durationSeconds % 60
+                Text(
+                    text = String.format("%02d:%02d", m, s),
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
+        }
+
+        // --- Real-time Incoming Call Overlay (Triggered on any screen, deduplicated with CallActivity) ---
+        val incCall = incomingCall
+        if (incCall != null &&
+            incCall.status == CallSessionStatus.CALLING &&
+            incCall.callId != activeCall.callId &&
+            !handledCallIds.contains(incCall.callId)
+        ) {
             IncomingCallOverlay(
-                call = call,
+                call = incCall,
                 onAccept = {
-                    navController.navigate(
-                        "call/${call.callId}/${call.callerUid}/${call.callerName}/${call.type.name}/false"
+                    handledCallIds.add(incCall.callId)
+                    context.startActivity(
+                        CallActivity.createIntent(
+                            context = context,
+                            callId = incCall.callId,
+                            targetUid = incCall.callerUid,
+                            partnerName = incCall.callerName,
+                            partnerPhoto = incCall.callerPhotoUrl,
+                            callType = incCall.type.name,
+                            isCaller = false,
+                            currentUserName = currentUser?.name.orEmpty(),
+                            currentUserPhoto = currentUser?.photoUrl.orEmpty()
+                        )
                     )
                 },
                 onDecline = {
+                    handledCallIds.add(incCall.callId)
                     kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                        callRepository.declineCall(call.callId)
+                        callRepository.declineCall(incCall.callId)
                     }
                 }
             )

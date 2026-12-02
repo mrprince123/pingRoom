@@ -40,17 +40,20 @@ class ChatViewModel(
     private val _rawChats = chatRepository.getChats(currentUserId)
         .onEach { _isLoadingChats.value = false }
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+    val allChats: StateFlow<List<Chat>> = _rawChats
 
     val filteredChats: StateFlow<List<Chat>> = combine(_rawChats, _searchQuery) { chats, query ->
+        val visible = chats.filterNot { it.hiddenBy.contains(currentUserId) || it.archivedBy.contains(currentUserId) }
         if (query.isBlank()) {
-            chats.sortedWith(
+            visible.sortedWith(
                 compareByDescending<Chat> { it.pinnedBy.contains(currentUserId) }
                     .thenByDescending { it.updatedAt }
             )
         } else {
-            chats.filter {
+            visible.filter {
                 (it.groupName?.contains(query, ignoreCase = true) == true) ||
-                it.participants.any { p -> p.contains(query, ignoreCase = true) }
+                    it.participantNames.values.any { n -> n.contains(query, ignoreCase = true) } ||
+                    it.participants.any { p -> p.contains(query, ignoreCase = true) }
             }
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -160,7 +163,8 @@ class ChatViewModel(
         type: MessageType,
         context: Context,
         replyToId: String? = null,
-        replyToSnippet: String? = null
+        replyToSnippet: String? = null,
+        viewOnce: Boolean = false
     ) {
         viewModelScope.launch {
             _isSendingMedia.value = true
@@ -173,7 +177,8 @@ class ChatViewModel(
                     type = type,
                     context = context,
                     replyToId = replyToId,
-                    replyToSnippet = replyToSnippet
+                    replyToSnippet = replyToSnippet,
+                    viewOnce = viewOnce
                 )
                 result.onFailure { err ->
                     android.widget.Toast.makeText(
@@ -185,6 +190,87 @@ class ChatViewModel(
             } finally {
                 _isSendingMedia.value = false
             }
+        }
+    }
+
+    fun sendVoiceMessage(
+        chatId: String,
+        audioFile: java.io.File,
+        durationSec: Int,
+        context: Context,
+        replyToId: String? = null,
+        replyToSnippet: String? = null
+    ) {
+        viewModelScope.launch {
+            _isSendingMedia.value = true
+            try {
+                chatRepository.sendVoiceMessage(
+                    chatId = chatId,
+                    senderId = currentUserId,
+                    senderName = currentUserName,
+                    audioFile = audioFile,
+                    durationSec = durationSec,
+                    replyToId = replyToId,
+                    replyToSnippet = replyToSnippet
+                ).onFailure { err ->
+                    android.widget.Toast.makeText(context, err.message ?: "Failed to send voice note", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            } finally {
+                _isSendingMedia.value = false
+            }
+        }
+    }
+
+    fun sendPollMessage(chatId: String, question: String, options: List<String>, multiSelect: Boolean) {
+        viewModelScope.launch {
+            chatRepository.sendPollMessage(chatId, currentUserId, currentUserName, question, options, multiSelect)
+        }
+    }
+
+    fun votePoll(chatId: String, messageId: String, optionIndex: Int, multiSelect: Boolean) {
+        viewModelScope.launch {
+            chatRepository.votePoll(chatId, messageId, optionIndex, currentUserId, multiSelect)
+        }
+    }
+
+    fun sendLocationMessage(chatId: String, lat: Double, lng: Double, label: String) {
+        viewModelScope.launch {
+            chatRepository.sendLocationMessage(chatId, currentUserId, currentUserName, lat, lng, label)
+        }
+    }
+
+    fun markViewOnceOpened(chatId: String, messageId: String) {
+        viewModelScope.launch {
+            chatRepository.markViewOnceOpened(chatId, messageId, currentUserId)
+        }
+    }
+
+    fun editMessage(chatId: String, messageId: String, newText: String, onResult: (Boolean, String?) -> Unit) {
+        viewModelScope.launch {
+            chatRepository.editMessage(chatId, messageId, currentUserId, newText)
+                .onSuccess { onResult(true, null) }
+                .onFailure { onResult(false, it.message) }
+        }
+    }
+
+    fun togglePinMessage(chatId: String, messageId: String, onResult: (Boolean, String?) -> Unit) {
+        viewModelScope.launch {
+            chatRepository.togglePinMessage(chatId, messageId)
+                .onSuccess { onResult(true, null) }
+                .onFailure { onResult(false, it.message) }
+        }
+    }
+
+    fun toggleStarMessage(chatId: String, messageId: String) {
+        viewModelScope.launch {
+            chatRepository.toggleStarMessage(chatId, messageId, currentUserId)
+        }
+    }
+
+    fun forwardMessage(targetChatId: String, source: Message, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            chatRepository.forwardMessage(targetChatId, currentUserId, currentUserName, source)
+            onDone()
         }
     }
 
@@ -237,7 +323,26 @@ class ChatViewModel(
         viewModelScope.launch { chatRepository.toggleMuteChat(chatId, currentUserId) }
     }
 
+    fun muteChatFor(chatId: String, durationMs: Long?) {
+        viewModelScope.launch { chatRepository.muteChatFor(chatId, currentUserId, durationMs) }
+    }
+
     fun toggleArchive(chatId: String) {
         viewModelScope.launch { chatRepository.toggleArchiveChat(chatId, currentUserId) }
+    }
+
+    fun toggleHideChat(chatId: String) {
+        viewModelScope.launch { chatRepository.toggleHideChat(chatId, currentUserId) }
+    }
+
+    fun toggleMarkUnread(chatId: String) {
+        viewModelScope.launch { chatRepository.toggleMarkUnread(chatId, currentUserId) }
+    }
+
+    fun clearChatForMe(chatId: String, onDone: (Int) -> Unit = {}) {
+        viewModelScope.launch {
+            val count = chatRepository.clearChatForMe(chatId, currentUserId).getOrDefault(0)
+            onDone(count)
+        }
     }
 }

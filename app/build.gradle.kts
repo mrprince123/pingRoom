@@ -113,6 +113,12 @@ dependencies {
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.view)
 
+    // Biometric, WorkManager & Vision (Background Blur + Hand Gestures)
+    implementation(libs.androidx.biometric)
+    implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.mlkit.segmentation.selfie)
+    implementation(libs.mediapipe.tasks.vision)
+
     // Coroutines & Lifecycle
     implementation(libs.androidx.lifecycle.viewmodel.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)

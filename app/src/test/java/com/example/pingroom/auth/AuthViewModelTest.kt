@@ -2,6 +2,7 @@ package com.example.pingroom.auth
 
 import android.content.Context
 import com.example.pingroom.auth.data.AuthRepository
+import com.example.pingroom.auth.data.AuthRepositoryImpl
 import com.example.pingroom.auth.domain.AuthEvent
 import com.example.pingroom.auth.domain.AuthState
 import com.example.pingroom.auth.ui.AuthViewModel
@@ -18,6 +19,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -71,6 +73,22 @@ class AuthViewModelTest {
         val event = viewModel.eventFlow.first()
         assertTrue(event is AuthEvent.ShowToast)
         assertEquals("Please enter your registered email", (event as AuthEvent.ShowToast).message)
+    }
+
+    @Test
+    fun isValidWebClientId_rejectsPlaceholderAndBlankValues() {
+        assertFalse(AuthRepositoryImpl.isValidWebClientId(null))
+        assertFalse(AuthRepositoryImpl.isValidWebClientId(""))
+        assertFalse(AuthRepositoryImpl.isValidWebClientId("   "))
+        assertFalse(AuthRepositoryImpl.isValidWebClientId("YOUR_SERVER_WEB_CLIENT_ID.apps.googleusercontent.com"))
+        assertFalse(AuthRepositoryImpl.isValidWebClientId("your_client_id.apps.googleusercontent.com"))
+        assertFalse(AuthRepositoryImpl.isValidWebClientId("586513573188-invalid.example.com"))
+    }
+
+    @Test
+    fun isValidWebClientId_acceptsValidGoogleWebClientId() {
+        assertTrue(AuthRepositoryImpl.isValidWebClientId("586513573188-testclient123.apps.googleusercontent.com"))
+        assertTrue(AuthRepositoryImpl.isValidWebClientId("  586513573188-testclient123.apps.googleusercontent.com  "))
     }
 
     private class FakeAuthRepository : AuthRepository {
